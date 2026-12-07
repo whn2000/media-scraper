@@ -1,0 +1,300 @@
+[
+  {
+    "name": "A.Chinese.Ghost.Story.1987.REPACK.2160p.Blu-ray.Remux.DV.HDR.HEVC.DTS-HD.MA.5.1-ZooeyDes.mkv",
+    "parent_dir": "",
+    "category": "bd",
+    "expected_artists": [],
+    "expected_title_contains": "A Chinese Ghost Story",
+    "expected_year": 1987
+  },
+  {
+    "name": "ONCE_UPON_A_TIME_IN_CHINA_IV_CC-KRUPPE",
+    "parent_dir": "",
+    "category": "bd",
+    "expected_artists": [],
+    "expected_title_contains": "ONCE UPON A TIME IN CHINA IV",
+    "expected_year": null
+  },
+  {
+    "name": "[BDMV][260909][Cosmic Princess Kaguya][特装限定版]",
+    "parent_dir": "",
+    "category": "bd",
+    "expected_artists": [],
+    "expected_title_contains": "Cosmic Princess Kaguya",
+    "expected_year": 2026,
+    "expected_premiered": "2026-09-09",
+    "expected_version": "特装限定版"
+  },
+  {
+    "name": "[BDMV][20230517][Yorushika Live 2023][KSR-001]",
+    "parent_dir": "",
+    "category": "bd",
+    "expected_artists": [],
+    "expected_title_contains": "Yorushika Live 2023",
+    "expected_year": 2023,
+    "expected_premiered": "2023-05-17",
+    "expected_catalog": "KSR-001"
+  },
+  {
+    "name": "Spirited.Away.2001.1080p.BluRay.REMUX.AVC.DTS-HD.MA.5.1-FGT.mkv",
+    "parent_dir": "",
+    "category": "bd",
+    "expected_artists": [],
+    "expected_title_contains": "Spirited Away",
+    "expected_year": 2001
+  },
+  {
+    "name": "Ghost.in.the.Shell.1995.2160p.UHD.BluRay.x265.10bit.HDR-CHD.mkv",
+    "parent_dir": "",
+    "category": "bd",
+    "expected_artists": [],
+    "expected_title_contains": "Ghost in the Shell",
+    "expected_year": 1995
+  },
+  {
+    "name": "花譜1st ONE-MAN LIVE「不可解」＠恵比寿LIQUIDROOM-djh1PZnZ3AE.mp4",
+    "parent_dir": "",
+    "category": "concerts",
+    "expected_artists": ["花譜"],
+    "expected_title_contains": "不可解",
+    "expected_year": null
+  },
+  {
+    "name": "240114 KAF 4th ONE-MAN LIVE「KAIKA」.mp4",
+    "parent_dir": "",
+    "category": "concerts",
+    "expected_artists": ["花譜"],
+    "expected_title_contains": "KAIKA",
+    "expected_year": 2024,
+    "expected_premiered": "2024-01-14"
+  },
+  {
+    "name": "[BiliBili Archive] 花譜2nd ONE-MAN LIVE「不可解弐Q2」.mp4",
+    "parent_dir": "",
+    "category": "concerts",
+    "expected_artists": ["花譜"],
+    "expected_title_contains": "不可解弐Q2",
+    "expected_year": null
+  },
+  {
+    "name": "花譜 高校卒業記念スペシャルライブ20220326.mkv",
+    "parent_dir": "",
+    "category": "concerts",
+    "expected_artists": ["花譜"],
+    "expected_title_contains": "高校卒業記念スペシャルライブ",
+    "expected_year": 2022,
+    "expected_premiered": "2022-03-26"
+  },
+  {
+    "name": "M-ON! SPECIAL 「KAF」 ~Guuwa~ - 2024.12.26 [1440x1080i MPEG2 M-ON! HD].ts",
+    "parent_dir": "",
+    "category": "concerts",
+    "expected_artists": ["花譜"],
+    "expected_title_contains": "Guuwa",
+    "expected_year": 2024,
+    "expected_premiered": "2024-12-26"
+  },
+  {
+    "name": "OffKai_Gen5_Kaf_2026-7-26.mp4",
+    "parent_dir": "",
+    "category": "concerts",
+    "expected_artists": ["花譜"],
+    "expected_title_contains": "OffKai",
+    "expected_year": 2026,
+    "expected_premiered": "2026-07-26"
+  },
+  {
+    "name": "YORUSHIKA.LIVE.Moon.and.Cat.Dance.2024.1080p.BluRay.FLAC2.0.x264-Fermata.mkv",
+    "parent_dir": "live",
+    "category": "concerts",
+    "expected_artists": ["夜鹿"],
+    "expected_title_contains": "Moon and Cat Dance",
+    "expected_year": 2024
+  },
+  {
+    "name": "YORUSHIKA.LIVE.Zense.2024.1080p.BluRay.FLAC2.0.x264-Fermata.mkv",
+    "parent_dir": "live",
+    "category": "concerts",
+    "expected_artists": ["夜鹿"],
+    "expected_title_contains": "Zense",
+    "expected_year": 2024
+  },
+  {
+    "name": "中島みゆき コンサート「歌会 VOL.1」",
+    "parent_dir": "",
+    "category": "concerts",
+    "expected_artists": ["中岛美雪"],
+    "expected_title_contains": "歌会 VOL.1",
+    "expected_year": null
+  },
+  {
+    "name": "Justin Bieber 2026-04-11 Coachella Festival, Indio, CA (PRO) (2160p VP9).mkv",
+    "parent_dir": "Justin Bieber 2026-04-11 Coachella Festival, Indio, CA (PRO) (2160p VP9)",
+    "category": "concerts",
+    "expected_artists": ["Justin Bieber"],
+    "expected_title_contains": "Coachella",
+    "expected_year": 2026,
+    "expected_premiered": "2026-04-11"
+  },
+  {
+    "name": "[泰勒·斯威夫特 塞纳河演唱会].Taylor.Swift.-.Live.on.the.Seine.2013.HDTV.720p.x264.AC3-CMCT.mkv",
+    "parent_dir": "泰勒·斯威夫特 塞纳河演唱会.2013.中英法字幕￡CMCT死亡骑士",
+    "category": "concerts",
+    "expected_artists": ["Taylor Swift"],
+    "expected_title_contains": "Live on the Seine",
+    "expected_year": 2013
+  },
+  {
+    "name": "Isekaijoucho ヰ世界情緒 2DAYS LIVE DAY-1「Flower Closet」.mkv",
+    "parent_dir": "Isekaijoucho ヰ世界情緒 2DAYS LIVE DAY-1「Flower Closet」DAY-2「Anima Rebirth」",
+    "category": "concerts",
+    "expected_artists": ["ヰ世界情緒"],
+    "expected_title_contains": "Flower Closet",
+    "expected_year": null
+  },
+  {
+    "name": "21 Gun-Green Day.American.Idiot.Cast Version.HDTV.720p.x264.AAC-CMCT.mkv",
+    "parent_dir": "",
+    "category": "mv",
+    "expected_artists": ["Green Day"],
+    "expected_title_contains": "21 Gun",
+    "expected_year": null
+  },
+  {
+    "name": "Avril.Lavigne.What.The.Hell.(MV).BluRay.1080p.x264.DTS-CMCT.mkv",
+    "parent_dir": "",
+    "category": "mv",
+    "expected_artists": ["Avril Lavigne"],
+    "expected_title_contains": "What The Hell",
+    "expected_year": null
+  },
+  {
+    "name": "Eminem-Mockingbird.DVDRip.x264.AAC-CMCT.mkv",
+    "parent_dir": "",
+    "category": "mv",
+    "expected_artists": ["Eminem"],
+    "expected_title_contains": "Mockingbird",
+    "expected_year": null
+  },
+  {
+    "name": "Jane Zhang - Hua Xin Live HDTV 720p x264 AC3-CMCT.mkv",
+    "parent_dir": "",
+    "category": "mv",
+    "expected_artists": ["张靓颖"],
+    "expected_title_contains": "Hua Xin",
+    "expected_year": null
+  },
+  {
+    "name": "[少女时代-Genie.MV.GOMTV].1080PX264.AC3-CMCT .mkv",
+    "parent_dir": "",
+    "category": "mv",
+    "expected_artists": ["少女时代"],
+    "expected_title_contains": "Genie",
+    "expected_year": null
+  },
+  {
+    "name": "[泰勒·斯威夫特-烦 烦 烦].Taylor Swift - I Knew You Were Trouble.2013.HDTV.720p.x264.AC3-CMCT.mkv",
+    "parent_dir": "",
+    "category": "mv",
+    "expected_artists": ["Taylor Swift"],
+    "expected_title_contains": "I Knew You Were Trouble",
+    "expected_year": 2013
+  },
+  {
+    "name": "[泰勒 斯威夫特和艾德 希兰-物换星移]Taylor.Swiftft.&.Ed.Sheeran .Everything.Has.Changed.2013.720p.x264.AC3-CMCT.mkv",
+    "parent_dir": "",
+    "category": "mv",
+    "expected_artists": ["Taylor Swift", "Ed Sheeran"],
+    "expected_title_contains": "Everything Has Changed",
+    "expected_year": 2013
+  },
+  {
+    "name": "[蒂姆 麦格罗-冷漠高速公路]Tim McGraw feat.Taylor Swift & keith Urban - Highway Don't Care.mkv",
+    "parent_dir": "Highway Don't Care 2013 4K",
+    "category": "mv",
+    "expected_artists": ["Tim McGraw", "Taylor Swift", "Keith Urban"],
+    "expected_title_contains": "Highway Don't Care",
+    "expected_year": 2013
+  },
+  {
+    "name": "[向梦想出发].CCTV-1.Heading.For.Your.Dream.20190801.HDTV.1080p.H264.AAC-CMCTV.ts",
+    "parent_dir": "",
+    "category": "mv",
+    "expected_artists": [],
+    "expected_title_contains": "Heading For Your Dream",
+    "expected_year": 2019,
+    "expected_premiered": "2019-08-01"
+  },
+  {
+    "name": "Ariana Grande+John Legend - Beauty and the Beast_2017-CMCTV.mkv",
+    "parent_dir": "Ariana Grande+John Legend - Beauty and the Beast.2017.WEBRip.4K.HDR10.FLAC-CMCTV",
+    "category": "mv",
+    "expected_artists": ["Ariana Grande", "John Legend"],
+    "expected_title_contains": "Beauty and the Beast",
+    "expected_year": 2017
+  },
+  {
+    "name": "Fifth Harmony+Ty Dolla $ign - Work from Home_2016-CMCTV.mkv",
+    "parent_dir": "Fifth Harmony+Ty Dolla $ign - Work from Home.2016.WEBRip.4K.HDR10.FLAC-CMCTV",
+    "category": "mv",
+    "expected_artists": ["Fifth Harmony", "Ty Dolla $ign"],
+    "expected_title_contains": "Work from Home",
+    "expected_year": 2016
+  },
+  {
+    "name": "Ricky Martin+Wisin+Jennifer Lopez - Adrenalina 2014-CMCTV.mkv",
+    "parent_dir": "Adrenalina 2014.WEBRip.4K.HDR10.HEVC.10bit.FLAC-CMCTV",
+    "category": "mv",
+    "expected_artists": ["Ricky Martin", "Wisin", "Jennifer Lopez"],
+    "expected_title_contains": "Adrenalina",
+    "expected_year": 2014
+  },
+  {
+    "name": "BTS(防弹少年团) - Dynamite(Tropical Remix) 2020-CMCTV.mkv",
+    "parent_dir": "Dynamite(Tropical Remix) 2020.WEBRip.4K.HDR10.HEVC.10bit.FLAC-CMCTV",
+    "category": "mv",
+    "expected_artists": ["BTS"],
+    "expected_title_contains": "Dynamite",
+    "expected_year": 2020
+  },
+  {
+    "name": "B.I - 해변 (illa illa) 2021-CMCTV.mkv",
+    "parent_dir": "illa illa 2021.WEBRip.4K.HDR10.HEVC.10bit.FLAC-CMCTV",
+    "category": "mv",
+    "expected_artists": ["B.I"],
+    "expected_title_contains": "illa illa",
+    "expected_year": 2021
+  },
+  {
+    "name": "Celine Dion+R.Kelly - I'm Your Angel 1998-CMCTV.mkv",
+    "parent_dir": "I'm Your Angel 1998.WEBRip.4K.HDR10.HEVC.10bit.FLAC-CMCTV",
+    "category": "mv",
+    "expected_artists": ["Céline Dion", "R. Kelly"],
+    "expected_title_contains": "I'm Your Angel",
+    "expected_year": 1998
+  },
+  {
+    "name": "李艺真(Ailee) - Heaven 2012-CMCTV.mkv",
+    "parent_dir": "Heaven 2012.WEBRip.4K.HDR10.HEVC.10bit.FLAC-CMCTV",
+    "category": "mv",
+    "expected_artists": ["Ailee"],
+    "expected_title_contains": "Heaven",
+    "expected_year": 2012
+  },
+  {
+    "name": "[甩掉烦恼].Taylor Swift - Shake It Off.2014.1080p.x264.AAC-CMCT.mkv",
+    "parent_dir": "泰勒·斯威夫特 甩掉烦恼 2014",
+    "category": "mv",
+    "expected_artists": ["Taylor Swift"],
+    "expected_title_contains": "Shake It Off",
+    "expected_year": 2014
+  },
+  {
+    "name": "陈慧娴-千千阙歌 飘雪 雪飞花(Live.2011深圳卫视声震世界跨年音乐季).1080p.x264.AC3-CMCT.mkv",
+    "parent_dir": "",
+    "category": "mv",
+    "expected_artists": ["陈慧娴"],
+    "expected_title_contains": "千千阙歌",
+    "expected_year": 2011
+  }
+]

@@ -1,0 +1,69 @@
+services:
+  media-scraper:
+    image: fuxe/media-scraper:latest
+    container_name: media-scraper
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      PUID: "1000"
+      PGID: "1000"
+      TZ: Asia/Shanghai
+      MS_CONFIG: /data/config.yaml
+      MS_DATA_DIR: /data
+      MS_PORT: "8765"
+    volumes:
+      - /DATA/AppData/media-scraper:/data:rw
+      - /mnt:/mnt:rw
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8765/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    x-casaos:
+      envs:
+        - container: PUID
+          description:
+            en_us: User ID for generated files & target hardlinks
+            zh_cn: 文件与硬链接属主 UID
+        - container: PGID
+          description:
+            en_us: Group ID for generated files & target hardlinks
+            zh_cn: 文件与硬链接属组 GID
+      volumes:
+        - container: /data
+          description:
+            en_us: Persistent SQLite DB, config.yaml, and artwork preview cache
+            zh_cn: 持久化数据库、配置与海报预览缓存目录
+        - container: /mnt
+          description:
+            en_us: Physical drives mount root preserving same-device PT hardlinks
+            zh_cn: 物理盘挂载根目录（保障同盘硬链接不破 PT 做种）
+      ports:
+        - container: "8765"
+          description:
+            en_us: Web Review UI & API port
+            zh_cn: Web 审核工作台与 API 端口
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: media-scraper
+  category: Media
+  author: media-scraper
+  port_map: "8765"
+  scheme: http
+  index: /
+  title:
+    en_us: Media Scraper
+    zh_cn: Media Scraper 媒体刮削
+  tagline:
+    en_us: BD / Concert / MV automated scraper with PT hardlink safety
+    zh_cn: BD原盘 / 演唱会 / MV 自动刮削与 PT 硬链接工作台
+  description:
+    en_us: Automated metadata scraping, Jellyfin 12.4+ NFO/artwork generation, FFmpeg frame capture, and web review UI across physical drives without breaking PT seeding.
+    zh_cn: 面向 BD 原盘、演唱会与 MV 的多物理盘同盘硬链接整理、多源刮削、FFmpeg 视频抽帧与 Jellyfin 12.4 联动审核工作台。

@@ -1,0 +1,54 @@
+# media-scraper configuration template
+# Copy to config.yaml and fill in your local credentials. Never commit config.yaml.
+
+drives:
+  - "/mnt/hc620"
+  - "/mnt/hc6202"
+
+libraries:
+  bd:
+    source_rel: "bd"
+    target_rel: "link/bd"
+    jellyfin_library_name: "BD原盘"
+  concerts:
+    source_rel: "media/live"
+    target_rel: "link/concerts"
+    jellyfin_library_name: "演唱会"
+  mv:
+    source_rel: "mv"
+    target_rel: "link/mv"
+    jellyfin_library_name: "MV"
+
+proxy_url: "http://127.0.0.1:20171"
+
+providers:
+  tmdb_read_token: "<TMDB_API_TOKEN>"
+  tmdb_api_key: ""
+  imvdb_api_key: ""
+  tmdb_languages:
+    - "zh-CN"
+    - "zh-HK"
+    - "en-US"
+    - "ja-JP"
+  cache_ttl_days: 30
+
+jellyfin:
+  url: "http://127.0.0.1:8097"
+  api_key: "<JELLYFIN_API_KEY>"
+  refresh_after_sync: true
+
+llm:
+  enabled: false
+  provider: "openai_compatible" # openai_compatible | gemini
+  base_url: "https://api.openai.com/v1"
+  api_key: "<OPENAI_API_KEY>"
+  model: "gpt-4o-mini"
+
+thresholds:
+  auto_approve_score: 0.85
+  concert_duration_min_sec: 1080
+
+data_dir: "./data"
+port: 8765
+scan_interval_minutes: 0
+cleanup_orphans_on_sync: false

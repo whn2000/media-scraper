@@ -1,0 +1,15 @@
+.venv/
+.git/
+web/node_modules/
+web/dist/
+data/
+config.yaml
+.env
+*.db
+*.db-*
+tests/
+tasks/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.pyc
