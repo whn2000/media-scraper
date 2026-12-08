@@ -40,6 +40,35 @@ class JellyfinConfig(BaseModel):
     refresh_after_sync: bool = True
 
 
+class NavidromeConfig(BaseModel):
+    """Navidrome Subsonic REST API connectivity settings."""
+
+    url: str = ""
+    username: str = ""
+    password: str = ""
+    refresh_after_sync: bool = True
+
+
+class MusicConfig(BaseModel):
+    """Space-saving music library scraping, tagging, and safety settings."""
+
+    enabled: bool = True
+    space_saving: bool = True
+    force_dirty_rewrite: bool = True
+    max_dirty_rewrite_gb: float = 30.0
+    min_free_gb: float = 850.0
+    fetch_lyrics: bool = True
+    bilingual_artists: bool = True
+    write_tags: bool = True
+    require_reflink: bool = True
+    max_cover_bytes: int = 18_000_000
+    max_cover_px: int = 1600
+    fetch_artist_art: bool = True
+    resolve_artist_mbid: bool = True
+    split_multi_artists: bool = True
+    artist_art_max_px: int = 1000
+
+
 class LLMConfig(BaseModel):
     """Optional LLM fallback parser configuration."""
 
@@ -74,6 +103,11 @@ def _default_libraries() -> dict[str, LibraryConfig]:
             target_rel="link/mv",
             jellyfin_library_name="MV",
         ),
+        MediaCategory.MUSIC.value: LibraryConfig(
+            source_rel="media/music",
+            target_rel="link/music",
+            jellyfin_library_name="音乐",
+        ),
     }
 
 
@@ -99,6 +133,8 @@ class AppConfig(BaseModel):
     proxy_url: str | None = None
     providers: ProvidersConfig = Field(default_factory=ProvidersConfig)
     jellyfin: JellyfinConfig = Field(default_factory=JellyfinConfig)
+    navidrome: NavidromeConfig = Field(default_factory=NavidromeConfig)
+    music: MusicConfig = Field(default_factory=MusicConfig)
     llm: LLMConfig = Field(default_factory=LLMConfig)
     thresholds: ThresholdsConfig = Field(default_factory=ThresholdsConfig)
     data_dir: Path = Path("./data")
@@ -125,6 +161,7 @@ class AppConfig(BaseModel):
         data["providers"]["tmdb_api_key"] = mask_secret(self.providers.tmdb_api_key)
         data["providers"]["imvdb_api_key"] = mask_secret(self.providers.imvdb_api_key)
         data["jellyfin"]["api_key"] = mask_secret(self.jellyfin.api_key)
+        data["navidrome"]["password"] = mask_secret(self.navidrome.password)
         data["llm"]["api_key"] = mask_secret(self.llm.api_key)
         return data
 
@@ -168,6 +205,9 @@ def _env_overrides(env: Mapping[str, str]) -> dict[str, Any]:
         "MS_IMVDB_API_KEY": "providers.imvdb_api_key",
         "MS_JELLYFIN_URL": "jellyfin.url",
         "MS_JELLYFIN_API_KEY": "jellyfin.api_key",
+        "MS_NAVIDROME_URL": "navidrome.url",
+        "MS_NAVIDROME_USERNAME": "navidrome.username",
+        "MS_NAVIDROME_PASSWORD": "navidrome.password",
         "MS_LLM_PROVIDER": "llm.provider",
         "MS_LLM_BASE_URL": "llm.base_url",
         "MS_LLM_API_KEY": "llm.api_key",
@@ -181,8 +221,17 @@ def _env_overrides(env: Mapping[str, str]) -> dict[str, Any]:
     }
     bool_mappings = {
         "MS_JELLYFIN_REFRESH_AFTER_SYNC": "jellyfin.refresh_after_sync",
+        "MS_NAVIDROME_REFRESH_AFTER_SYNC": "navidrome.refresh_after_sync",
+        "MS_MUSIC_ENABLED": "music.enabled",
+        "MS_MUSIC_SPACE_SAVING": "music.space_saving",
+        "MS_MUSIC_REQUIRE_REFLINK": "music.require_reflink",
+        "MS_MUSIC_FETCH_ARTIST_ART": "music.fetch_artist_art",
         "MS_LLM_ENABLED": "llm.enabled",
         "MS_CLEANUP_ORPHANS_ON_SYNC": "cleanup_orphans_on_sync",
+    }
+    float_mappings = {
+        "MS_AUTO_APPROVE_SCORE": "thresholds.auto_approve_score",
+        "MS_MUSIC_MIN_FREE_GB": "music.min_free_gb",
     }
 
     for env_key, dotted_key in str_mappings.items():
@@ -195,8 +244,9 @@ def _env_overrides(env: Mapping[str, str]) -> dict[str, Any]:
     for env_key, dotted_key in bool_mappings.items():
         if env_key in env and env[env_key].strip():
             out[dotted_key] = _parse_bool(env[env_key])
-    if "MS_AUTO_APPROVE_SCORE" in env and env["MS_AUTO_APPROVE_SCORE"].strip():
-        out["thresholds.auto_approve_score"] = float(env["MS_AUTO_APPROVE_SCORE"])
+    for env_key, dotted_key in float_mappings.items():
+        if env_key in env and env[env_key].strip():
+            out[dotted_key] = float(env[env_key])
     if "MS_DRIVES" in env:
         out["drives"] = _parse_csv(env["MS_DRIVES"])
     if "MS_TMDB_LANGUAGES" in env:

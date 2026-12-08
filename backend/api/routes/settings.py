@@ -20,6 +20,7 @@ _SECRET_PATHS: tuple[tuple[str, str], ...] = (
     ("providers", "tmdb_api_key"),
     ("providers", "imvdb_api_key"),
     ("jellyfin", "api_key"),
+    ("navidrome", "password"),
     ("llm", "api_key"),
 )
 
@@ -27,7 +28,7 @@ _SECRET_PATHS: tuple[tuple[str, str], ...] = (
 class ConnectivityTestRequest(BaseModel):
     """Target integration to test from the Settings panel."""
 
-    target: Literal["jellyfin", "tmdb", "proxy", "llm"]
+    target: Literal["jellyfin", "navidrome", "tmdb", "proxy", "llm"]
 
 
 def _merge_settings_preserving_secrets(
@@ -36,7 +37,15 @@ def _merge_settings_preserving_secrets(
 ) -> dict[str, Any]:
     base = current.model_dump(mode="json")
     for section, val in incoming.items():
-        if section in {"providers", "jellyfin", "llm", "thresholds", "libraries"} and isinstance(val, dict):
+        if section in {
+            "providers",
+            "jellyfin",
+            "navidrome",
+            "music",
+            "llm",
+            "thresholds",
+            "libraries",
+        } and isinstance(val, dict):
             existing_sec = base.get(section)
             if isinstance(existing_sec, dict):
                 merged_sec = copy.deepcopy(existing_sec)
@@ -74,7 +83,7 @@ def _persist_db_settings(state: AppState, new_config: AppConfig) -> None:
     ):
         state.db.set_setting(key, dumped[key], is_secret=False)
 
-    for sec in ("providers", "jellyfin", "llm"):
+    for sec in ("providers", "jellyfin", "navidrome", "music", "llm"):
         sec_data = dumped.get(sec, {})
         if isinstance(sec_data, dict):
             for field, val in sec_data.items():
@@ -128,6 +137,17 @@ async def test_connectivity(
             else (jf.error or "连接失败")
         )
         return {"target": "jellyfin", "ok": jf.ok, "detail": detail}
+
+    if body.target == "navidrome":
+        if not state.orchestrator.navidrome.configured:
+            return {"target": "navidrome", "ok": False, "detail": "Navidrome URL 或账号密码未配置"}
+        nv = await state.orchestrator.navidrome.health_check()
+        detail = (
+            f"Navidrome {nv.server_version or ''} ({nv.type or 'connected'})".strip()
+            if nv.ok
+            else (nv.error or "连接失败")
+        )
+        return {"target": "navidrome", "ok": nv.ok, "detail": detail}
 
     if body.target == "tmdb":
         read_tok = cfg.providers.tmdb_read_token.strip()

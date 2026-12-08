@@ -18,6 +18,9 @@ class SearchQuery(BaseModel):
     artists: list[str] = Field(default_factory=list)
     year: int | None = None
     catalog_number: str | None = None
+    track_durations: list[float] = Field(default_factory=list)
+    track_count: int = 0
+    script_class: str = ""
     languages: list[str] = Field(default_factory=lambda: ["zh-CN", "zh-HK", "en-US", "ja-JP"])
     bypass_cache: bool = False
 
@@ -39,6 +42,14 @@ class MetadataCandidate(BaseModel):
     backdrop_url: str | None = None
     overview: str | None = None
     catalog_number: str | None = None
+    track_durations: list[float] = Field(default_factory=list)
+    track_count: int = 0
+    label: str | None = None
+    release_type: str | None = None
+    artist_zh_hint: str | None = None
+    mb_album_id: str | None = None
+    mb_release_group_id: str | None = None
+    mb_artist_id: str | None = None
     score: float = 0.0
     raw_payload: dict[str, Any] = Field(default_factory=dict)
 
@@ -60,6 +71,14 @@ class MetadataRecord(BaseModel):
     tmdb_id: str | None = None
     imdb_id: str | None = None
     catalog_number: str | None = None
+    track_durations: list[float] = Field(default_factory=list)
+    track_count: int = 0
+    label: str | None = None
+    release_type: str | None = None
+    artist_zh_hint: str | None = None
+    mb_album_id: str | None = None
+    mb_release_group_id: str | None = None
+    mb_artist_id: str | None = None
     poster_url: str | None = None
     backdrop_url: str | None = None
     overview: str | None = None

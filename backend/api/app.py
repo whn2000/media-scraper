@@ -90,7 +90,7 @@ def create_app(
             for client in st.extra_clients_to_close:
                 await client.aclose()
 
-    app = FastAPI(title="media-scraper", version="1.0.0", lifespan=_lifespan)
+    app = FastAPI(title="media-scraper", version="1.1.0", lifespan=_lifespan)
     app.state.ms_state = app_state
 
     app.add_middleware(SecurityHeadersMiddleware)

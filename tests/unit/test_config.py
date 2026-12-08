@@ -103,3 +103,37 @@ def test_secret_masking_and_save_yaml(tmp_path: Path) -> None:
     reloaded = load_config(yaml_path=out_yaml, env={})
     assert reloaded.providers.tmdb_read_token == "secret-tmdb-9876"
     assert reloaded.data_dir == tmp_path / "data"
+
+
+def test_music_and_navidrome_config_masking_and_env(tmp_path: Path) -> None:
+    cfg = AppConfig(data_dir=tmp_path / "data")
+    assert cfg.libraries["music"].source_rel == "media/music"
+    assert cfg.libraries["music"].target_rel == "link/music"
+    assert cfg.libraries["music"].jellyfin_library_name == "音乐"
+    assert cfg.music.space_saving is True
+    assert cfg.music.min_free_gb == 850.0
+    assert cfg.music.require_reflink is True
+
+    cfg.navidrome.password = "navidrome-pass-7890"
+    masked = cfg.to_masked_dict()
+    assert masked["navidrome"]["password"] == "***7890"
+    assert "navidrome-pass-7890" not in str(masked)
+
+    loaded = load_config(
+        env={
+            "MS_NAVIDROME_URL": "http://127.0.0.1:4533",
+            "MS_NAVIDROME_USERNAME": "admin",
+            "MS_NAVIDROME_PASSWORD": "env-navi-secret-1111",
+            "MS_NAVIDROME_REFRESH_AFTER_SYNC": "false",
+            "MS_MUSIC_SPACE_SAVING": "false",
+            "MS_MUSIC_MIN_FREE_GB": "100.5",
+            "MS_MUSIC_REQUIRE_REFLINK": "false",
+        }
+    )
+    assert loaded.navidrome.url == "http://127.0.0.1:4533"
+    assert loaded.navidrome.username == "admin"
+    assert loaded.navidrome.password == "env-navi-secret-1111"
+    assert loaded.navidrome.refresh_after_sync is False
+    assert loaded.music.space_saving is False
+    assert loaded.music.min_free_gb == 100.5
+    assert loaded.music.require_reflink is False

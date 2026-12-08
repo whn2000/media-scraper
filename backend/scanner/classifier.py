@@ -19,6 +19,9 @@ def _duplicate_key(unit: DiscoveredUnit, parsed: ParsedMedia) -> str:
     title_key = re.sub(r"\s+", " ", parsed.title.lower()).strip()
     version_key = (parsed.version_tag or unit.version_label or "").lower()
     disc_key = str(parsed.disc_number or unit.disc_number or "")
+    if unit.category == MediaCategory.MUSIC:
+        leaf = str(((unit.music_meta or {}).get("leaf_dirs") or [unit.source_path.name])[0])
+        return f"music|{leaf.lower()}"
     return f"{unit.category.value}|{artists_key}|{title_key}|{version_key}|{disc_key}"
 
 

@@ -15,6 +15,7 @@ const nasCachePath = ref('')
 
 const testResults = reactive<Record<string, { ok: boolean; detail: string } | null>>({
   jellyfin: null,
+  navidrome: null,
   tmdb: null,
   proxy: null,
   llm: null,
@@ -62,7 +63,7 @@ async function saveSettings(evt: Event) {
   }
 }
 
-async function testTarget(target: 'jellyfin' | 'tmdb' | 'proxy' | 'llm') {
+async function testTarget(target: 'jellyfin' | 'navidrome' | 'tmdb' | 'proxy' | 'llm') {
   testResults[target] = await api.testSettings(target)
 }
 
@@ -249,6 +250,124 @@ onMounted(() => {
             <label for="st-jf-key" class="block text-xs font-semibold">Jellyfin API Key</label>
             <div class="text-[11px] text-[var(--text-secondary)]">自动通过 MediaBrowser Token 鉴权</div>
             <input id="st-jf-key" v-model="settings.jellyfin.api_key" type="text" class="ms-input mt-1" />
+          </div>
+        </div>
+      </section>
+
+      <section class="ms-card p-5 space-y-4">
+        <div class="flex items-center justify-between">
+          <h2 class="text-base font-bold">Navidrome 音乐服务器联动</h2>
+          <button
+            type="button"
+            class="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs hover:bg-[var(--surface-muted)]"
+            @click="testTarget('navidrome')"
+          >
+            <CheckCircle2 class="h-3.5 w-3.5" />
+            <span>测试 Navidrome</span>
+          </button>
+        </div>
+        <div
+          v-if="testResults.navidrome"
+          class="text-xs"
+          :class="testResults.navidrome.ok ? 'text-emerald-500' : 'text-rose-500'"
+        >
+          {{ testResults.navidrome.detail }}
+        </div>
+        <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <div>
+            <label for="st-nv-url" class="block text-xs font-semibold">Navidrome 服务地址</label>
+            <div class="text-[11px] text-[var(--text-secondary)]">例如 http://192.168.1.100:4533</div>
+            <input id="st-nv-url" v-model="settings.navidrome.url" type="url" class="ms-input mt-1" />
+          </div>
+          <div>
+            <label for="st-nv-user" class="block text-xs font-semibold">Navidrome 用户名</label>
+            <input id="st-nv-user" v-model="settings.navidrome.username" type="text" class="ms-input mt-1" />
+          </div>
+          <div>
+            <label for="st-nv-pass" class="block text-xs font-semibold">Navidrome 密码</label>
+            <div class="text-[11px] text-[var(--text-secondary)]">采用 Subsonic 加盐 MD5 认证</div>
+            <input id="st-nv-pass" v-model="settings.navidrome.password" type="text" class="ms-input mt-1" />
+          </div>
+        </div>
+        <label class="inline-flex items-center gap-2 text-xs font-medium">
+          <input v-model="settings.navidrome.refresh_after_sync" type="checkbox" />
+          <span>音乐入库后自动触发 Navidrome /rest/startScan 增量扫描</span>
+        </label>
+      </section>
+
+      <section class="ms-card p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base font-bold">音乐刮削与省空间安全模式 (Music)</h2>
+            <div class="text-[11px] text-[var(--text-secondary)]">
+              仅操作 link/music/，开启省空间模式后跳过无 Padding 的 FLAC 重写并强制 Btrfs reflink 隔离 PT 硬链接
+            </div>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3 md:grid-cols-4">
+          <label class="flex items-center gap-2">
+            <input v-model="settings.music.enabled" type="checkbox" />
+            <span>启用音乐库发现</span>
+          </label>
+          <label class="flex items-center gap-2">
+            <input v-model="settings.music.space_saving" type="checkbox" />
+            <span>省空间安全模式</span>
+          </label>
+          <label class="flex items-center gap-2">
+            <input v-model="settings.music.write_tags" type="checkbox" />
+            <span>写入音频内嵌标签</span>
+          </label>
+          <label class="flex items-center gap-2">
+            <input v-model="settings.music.bilingual_artists" type="checkbox" />
+            <span>双语歌手名 (原语+中文)</span>
+          </label>
+          <label class="flex items-center gap-2">
+            <input v-model="settings.music.fetch_lyrics" type="checkbox" />
+            <span>自动获取双语 .lrc 歌词</span>
+          </label>
+          <label class="flex items-center gap-2">
+            <input v-model="settings.music.require_reflink" type="checkbox" />
+            <span>强制 Btrfs CoW Reflink</span>
+          </label>
+          <label class="flex items-center gap-2">
+            <input v-model="settings.music.force_dirty_rewrite" type="checkbox" />
+            <span>允许有限修复 Dirty 专辑</span>
+          </label>
+          <label class="flex items-center gap-2">
+            <input v-model="settings.music.fetch_artist_art" type="checkbox" />
+            <span>自动获取艺人头像 (artist.jpg)</span>
+          </label>
+          <label class="flex items-center gap-2">
+            <input v-model="settings.music.resolve_artist_mbid" type="checkbox" />
+            <span>按 MusicBrainz ID 统一防分裂</span>
+          </label>
+          <label class="flex items-center gap-2">
+            <input v-model="settings.music.split_multi_artists" type="checkbox" />
+            <span>自动拆分合唱/feat. 多艺人</span>
+          </label>
+        </div>
+        <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
+          <div>
+            <label for="st-music-free" class="block text-xs font-semibold">单盘最小剩余空间阈值 (GiB)</label>
+            <input
+              id="st-music-free"
+              v-model.number="settings.music.min_free_gb"
+              type="number"
+              min="0"
+              step="10"
+              class="ms-input mt-1"
+            />
+          </div>
+          <div>
+            <label for="st-music-budget" class="block text-xs font-semibold">Dirty 专辑重写配额上限 (GiB)</label>
+            <input
+              id="st-music-budget"
+              v-model.number="settings.music.max_dirty_rewrite_gb"
+              type="number"
+              min="0"
+              step="1"
+              class="ms-input mt-1"
+            />
           </div>
         </div>
       </section>

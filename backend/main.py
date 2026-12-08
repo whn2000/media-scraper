@@ -17,7 +17,7 @@ from backend.pipeline.nas_importer import import_nas_legacy
 
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="media-scraper", description="PT-safe BD/Concert/MV scraper")
+    parser = argparse.ArgumentParser(prog="media-scraper", description="PT-safe BD/Concert/MV/Music scraper")
     parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Path to config.yaml")
 
     sub = parser.add_subparsers(dest="command", required=True)
@@ -27,11 +27,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--port", type=int, default=None)
 
     p_scan = sub.add_parser("scan", help="Scan source directories and match metadata")
-    p_scan.add_argument("--category", choices=["bd", "concerts", "mv"], default=None)
+    p_scan.add_argument("--category", choices=["bd", "concerts", "mv", "music"], default=None)
     p_scan.add_argument("--no-probe", action="store_true")
 
-    p_sync = sub.add_parser("sync", help="Create hardlinks, NFOs, and artwork")
-    p_sync.add_argument("--category", choices=["bd", "concerts", "mv"], default=None)
+    p_sync = sub.add_parser("sync", help="Create hardlinks, NFOs, artwork, tags, and lyrics")
+    p_sync.add_argument("--category", choices=["bd", "concerts", "mv", "music"], default=None)
     p_sync.add_argument("--dry-run", action="store_true")
     p_sync.add_argument("--cleanup-orphans", action="store_true")
 
@@ -60,6 +60,8 @@ async def _run_async(args: argparse.Namespace) -> int:
         total_bad = 0
         for drv in cfg.drives:
             for cat in MediaCategory:
+                if cat == MediaCategory.MUSIC or cat.value not in cfg.libraries:
+                    continue
                 troot = Path(drv) / cfg.get_library(cat).target_rel
                 audit = verify_hardlinks(troot)
                 total_bad += audit.bad_nlink
@@ -89,8 +91,11 @@ def cli(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     if args.command == "serve":
+        import os
+
         import uvicorn
 
+        os.environ["MS_CONFIG"] = str(args.config.resolve())
         cfg = load_config(yaml_path=args.config if args.config.is_file() else None)
         port = args.port or cfg.port
         uvicorn.run("backend.api.app:create_app", factory=True, host=args.host, port=port)

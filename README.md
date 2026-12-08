@@ -1,19 +1,21 @@
-# Media Scraper — BD 原盘 / 演唱会 / MV 自动化刮削与整理工具
+# Media Scraper — BD 原盘 / 演唱会 / MV / 音乐 自动化刮削与整理工具
 
-专为私有追踪站 (PT) 保种环境与 Jellyfin 12.4+ 设计的自托管媒体刮削、同物理盘硬链接整理与 Web 审核工作台。
+专为私有追踪站 (PT) 保种环境、Jellyfin 12.4+ 与 Navidrome 设计的自托管音视频刮削、同物理盘硬链接整理与 Web 审核工作台。
 
 ## 核心能力
 
-- **三类专库精准处理**：
+- **四类专库精准处理**：
   - **BD 原盘 (`bd`)**：识别单碟与多碟套装（`Disc 1 / Disc 2`）以及同目录 `BDMV/` 结构，自动跳过音频特典碟，输出完整电影型 `.nfo` 与本地/TMDB 海报。
   - **演唱会 (`concerts`)**：支持单文件、多视角/多版本（`[本篇]`、`[定点视角]`）与多日合集（`DAY-1` / `DAY-2`），内置时长/关键词误放检测（自动标记 `mv/` 中疑似演唱会的长视频）。
   - **音乐录影带 (`mv`)**：按 `歌手/歌曲名 (年份)` 规范硬链接，生成 `<musicvideo>` NFO，强制写入 `<lockdata>true</lockdata>` 防止 Jellyfin 覆盖人工核验元数据。
-- **PT 做种零风险硬链接保障**：
-  - 按配置物理盘根路径（如 `/mnt/hc620`、`/mnt/hc6202`）独立规划目标路径，避免跨 MergerFS 触发复制或失败；严禁复制大体积视频文件，所有创建链接校验 `st_nlink >= 2`，源目录严格只读。
+  - **音乐专辑与单曲 (`music`)**：将 `media/music` 同盘硬链接到 `link/music`（散落根目录单曲路由至 `_Singles/<stem>/`），聚合 **iTunes + 网易云音乐 + MusicBrainz + VGMdb** 音轨时长指纹匹配；基于 **MusicBrainz MBID + NFKC + 别名表** 防止中/日/英歌手分裂并自动拆分 `feat.`/`/`/`、` 多艺人，写入 **原语言 (中文翻译)** 双语标签、**网易云 + LRCLIB** 双语时间轴对齐 `.lrc` 歌词，并自动获取缓存 **Deezer / 网易云 / Wikidata** 本地艺人头像 `artist.jpg` 供 **Navidrome** 展示。
+- **PT 做种零风险 & 省空间安全防护**：
+  - 按配置物理盘根路径（如 `/mnt/hc620`、`/mnt/hc6202`）独立规划目标路径；严禁修改 `media/` 源目录，视频类校验 `st_nlink >= 2`。
+  - 音乐写标签前严格校验目标位于 `link/music/` 且磁盘剩余空间 `>= min_free_gb`（默认 `850 GiB`），通过 `cp --reflink=always` 做 Btrfs CoW 隔离后再改写标签；FLAC 在内存中预探测 Vorbis Comment 是否可利用现有 `PADDING` 块原地写入（`audio_offset` 不变），`0-padding` 文件默认跳过重写以免复制整首音频。
 - **多数据源聚合 + FFmpeg 抽帧**：
-  - 按分类路由聚合 TMDB、iTunes、MusicBrainz、VGMdb、IMVDb 与本地随包海报；支持基于本地代理与 SQLite 响应缓存，并在 Web 审核台通过时间轴滑块实时调用 `ffmpeg` 截取高清剧照作为封面。
-- **Jellyfin 12.4+ 兼容**：
-  - 全程使用标准 `Authorization: MediaBrowser Token="..."` 请求头，支持入库后自动刷新对应媒体库。
+  - 按分类路由聚合 TMDB、iTunes、网易云音乐、MusicBrainz、VGMdb、IMVDb、LRCLIB、Deezer、Wikidata 与本地封面；支持基于本地代理与 SQLite 响应缓存，并在 Web 审核台通过时间轴滑块实时调用 `ffmpeg` 截取高清剧照作为封面。
+- **Jellyfin 12.4+ & Navidrome 联动**：
+  - Jellyfin 全程使用 `Authorization: MediaBrowser Token="..."`；Navidrome 使用 Subsonic v1.16.1 加盐 MD5 令牌（`t = md5(password + salt)`）认证并自动绕过出站 HTTP 代理。
 
 ---
 

@@ -24,7 +24,10 @@ from backend.output.artwork import resolve_artwork
 from backend.output.frame_grabber import grab_frame
 from backend.output.jellyfin import JellyfinClient
 from backend.output.layout import PlannedOutput, plan_layout
+from backend.output.music_tags import check_drive_headroom
+from backend.output.navidrome import NavidromeClient
 from backend.output.nfo import NfoData, render_nfo_xml, write_nfo_if_changed
+from backend.pipeline.music_sync import sync_music_enrichment
 from backend.pipeline.rules import (
     ApprovePayload,
     BatchApproveResult,
@@ -76,6 +79,11 @@ class SyncSummary(BaseModel):
     artwork_resolved: int = 0
     orphans_removed: int = 0
     bad_nlink: int = 0
+    tags_updated: int = 0
+    tags_skipped_low_padding: int = 0
+    lyrics_written: int = 0
+    artist_art_written: int = 0
+    navidrome_refreshed: bool = False
     jellyfin_refreshed: list[str] = Field(default_factory=list)
     plans: list[SyncPlanItem] = Field(default_factory=list)
 
@@ -103,6 +111,7 @@ class PipelineOrchestrator:
         http_client: ProviderHttpClient | None = None,
         aggregator: MetadataAggregator | None = None,
         jellyfin: JellyfinClient | None = None,
+        navidrome: NavidromeClient | None = None,
     ) -> None:
         self.config = config
         self.db = db
@@ -119,12 +128,21 @@ class PipelineOrchestrator:
             api_key=config.jellyfin.api_key,
             proxy_url=config.proxy_url,
         )
+        self._owns_navidrome = navidrome is None
+        self.navidrome = navidrome or NavidromeClient(
+            base_url=config.navidrome.url,
+            username=config.navidrome.username,
+            password=config.navidrome.password,
+            proxy_url=config.proxy_url,
+        )
 
     async def aclose(self) -> None:
         if self._owns_client:
             await self.http_client.aclose()
         if self._owns_jf:
             await self.jellyfin.aclose()
+        if self._owns_navidrome:
+            await self.navidrome.aclose()
 
     async def scan(
         self,
@@ -216,6 +234,7 @@ class PipelineOrchestrator:
                 continue
 
             # Online provider search
+            mm = unit.music_meta or {}
             query = SearchQuery(
                 category=unit.category,
                 query=parsed.clean_query,
@@ -224,6 +243,13 @@ class PipelineOrchestrator:
                 year=parsed.year,
                 catalog_number=parsed.catalog_number,
                 languages=self.config.providers.tmdb_languages,
+                track_durations=list(mm.get("track_durations") or [])
+                if unit.category == MediaCategory.MUSIC
+                else [],
+                track_count=len(mm.get("tracks") or []) if unit.category == MediaCategory.MUSIC else 0,
+                script_class=str(mm.get("script_class") or "")
+                if unit.category == MediaCategory.MUSIC
+                else "",
             )
             candidates = await self.aggregator.search_candidates(query, aliases=aliases, limit=10)
             best = candidates[0] if candidates else None
@@ -375,6 +401,36 @@ class PipelineOrchestrator:
         active_targets: set[Path] = set()
         modified_categories: set[MediaCategory] = set()
         poster_cache_dir = self.config.data_dir / "poster_cache"
+        dirty_bytes_remaining = int(self.config.music.max_dirty_rewrite_gb * (1024**3))
+        alias_map = self.db.get_alias_map()
+
+        if (
+            not dry_run
+            and self.config.music.space_saving
+            and self.config.music.min_free_gb > 0
+            and any(
+                (
+                    self.db.get_override(i.source_key).category
+                    if self.db.get_override(i.source_key)
+                    else i.category
+                )
+                == MediaCategory.MUSIC
+                for i in items
+            )
+        ):
+            music_drives = sorted(
+                {
+                    str(i.drive_root)
+                    for i in items
+                    if (
+                        self.db.get_override(i.source_key).category
+                        if self.db.get_override(i.source_key)
+                        else i.category
+                    )
+                    == MediaCategory.MUSIC
+                }
+            )
+            check_drive_headroom(music_drives, min_free_gb=self.config.music.min_free_gb)
 
         for item in items:
             if item.id is None:
@@ -433,7 +489,11 @@ class PipelineOrchestrator:
                             )
                 else:
                     res = safe_hardlink(
-                        link_spec.source_path, link_spec.target_path, target_root, dry_run=dry_run
+                        link_spec.source_path,
+                        link_spec.target_path,
+                        target_root,
+                        dry_run=dry_run,
+                        preserve_existing_cow=(effective_cat == MediaCategory.MUSIC),
                     )
                     if res in ("linked", "would_link"):
                         links_to_create += 1
@@ -442,7 +502,7 @@ class PipelineOrchestrator:
                     elif res == "exists":
                         summary.links_existing += 1
                     target_files.append(link_spec.target_path)
-                    if not dry_run:
+                    if not dry_run and effective_cat != MediaCategory.MUSIC:
                         st = os.stat(link_spec.target_path)
                         manifest_entries.append(
                             LinkManifestRecord(
@@ -457,82 +517,182 @@ class PipelineOrchestrator:
                         )
 
             nfo_changed = False
-            if planned.nfo_path and planned.nfo_data:
-                nfo_changed = write_nfo_if_changed(planned.nfo_data, planned.nfo_path, dry_run=dry_run)
-                if nfo_changed and not dry_run:
-                    summary.nfo_written += 1
-                target_files.append(planned.nfo_path)
-                if not dry_run:
-                    manifest_entries.append(
-                        LinkManifestRecord(
-                            item_id=item.id,
-                            drive_root=str(unit.drive_root),
-                            target_path=str(planned.nfo_path),
-                            kind=LinkKind.NFO,
-                        )
-                    )
-
-            existing_poster = _existing_poster(planned)
-            if existing_poster is not None and not force_artwork and item.status == ItemStatus.SYNCED:
-                art_action = "exists"
-                target_files.append(existing_poster)
-                if not dry_run:
-                    manifest_entries.append(
-                        LinkManifestRecord(
-                            item_id=item.id,
-                            drive_root=str(unit.drive_root),
-                            target_path=str(existing_poster),
-                            kind=LinkKind.POSTER,
-                        )
-                    )
-            else:
-                allow_frame = effective_cat != MediaCategory.BD
-                if override and override.poster_source == "frame_grab":
-                    online_p = None
-                else:
-                    online_p = poster_url
-                art_res = await resolve_artwork(
+            art_action = "none"
+            if effective_cat == MediaCategory.MUSIC:
+                matched = item.matched_json or {}
+                best_raw = matched.get("selected")
+                detail_raw = matched.get("detail")
+                best_cand = MetadataCandidate.model_validate(best_raw) if isinstance(best_raw, dict) else None
+                detail_rec = (
+                    MetadataRecord.model_validate(detail_raw) if isinstance(detail_raw, dict) else None
+                )
+                music_res = await sync_music_enrichment(
                     unit,
                     planned,
+                    target_root,
+                    nfo_data=nfo_data,
+                    selected=best_cand,
+                    detail=detail_rec,
                     custom_poster_path=custom_p,
-                    custom_fanart_path=custom_f,
-                    online_poster_url=online_p,
-                    online_backdrop_url=backdrop_url,
-                    frame_timestamp_sec=frame_ts,
-                    enable_frame_grab=allow_frame,
-                    client=self.http_client,
+                    online_poster_url=poster_url,
+                    config=self.config,
+                    http_client=self.http_client,
                     cache_dir=poster_cache_dir,
-                    allowed_target_root=target_root,
+                    db=self.db,
+                    user_aliases=alias_map,
+                    dirty_bytes_remaining=dirty_bytes_remaining,
+                    force_artwork=force_artwork,
                     dry_run=dry_run,
                 )
-                art_action = art_res.source
-                if art_res.poster_path is not None:
-                    if not dry_run:
-                        summary.artwork_resolved += 1
+                art_action = music_res.cover_action
+                summary.tags_updated += music_res.tags_updated
+                summary.tags_skipped_low_padding += music_res.tags_skipped_low_padding
+                summary.lyrics_written += music_res.lyrics_written
+                dirty_bytes_remaining = max(0, dirty_bytes_remaining - music_res.dirty_bytes_used)
+
+                if not dry_run:
+                    for link_spec in planned.links:
+                        st = os.stat(link_spec.target_path)
                         manifest_entries.append(
                             LinkManifestRecord(
                                 item_id=item.id,
                                 drive_root=str(unit.drive_root),
-                                target_path=str(art_res.poster_path),
+                                source_path=str(link_spec.source_path),
+                                target_path=str(link_spec.target_path),
+                                kind=link_spec.kind,
+                                st_dev=st.st_dev,
+                                st_ino=st.st_ino,
+                            )
+                        )
+                if music_res.cover_path is not None:
+                    target_files.append(music_res.cover_path)
+                    if not dry_run:
+                        if music_res.cover_action not in ("none", "exists", "would_resolve"):
+                            summary.artwork_resolved += 1
+                        manifest_entries.append(
+                            LinkManifestRecord(
+                                item_id=item.id,
+                                drive_root=str(unit.drive_root),
+                                target_path=str(music_res.cover_path),
                                 kind=LinkKind.POSTER,
                             )
                         )
-                    target_files.append(art_res.poster_path)
-                if art_res.fanart_path is not None:
+                for lrc_p in music_res.lyric_paths:
+                    target_files.append(lrc_p)
                     if not dry_run:
                         manifest_entries.append(
                             LinkManifestRecord(
                                 item_id=item.id,
                                 drive_root=str(unit.drive_root),
-                                target_path=str(art_res.fanart_path),
-                                kind=LinkKind.FANART,
+                                target_path=str(lrc_p),
+                                kind=LinkKind.LYRICS,
                             )
                         )
-                    target_files.append(art_res.fanart_path)
+                if music_res.artist_art_path is not None:
+                    target_files.append(music_res.artist_art_path)
+                    if not dry_run:
+                        if music_res.artist_art_action not in (
+                            "none",
+                            "exists",
+                            "would_copy_artist_art",
+                            "would_fetch_artist_art",
+                        ):
+                            summary.artist_art_written += 1
+                        manifest_entries.append(
+                            LinkManifestRecord(
+                                item_id=item.id,
+                                drive_root=str(unit.drive_root),
+                                target_path=str(music_res.artist_art_path),
+                                kind=LinkKind.ARTIST_ART,
+                            )
+                        )
 
-            active_targets.update(target_files)
-            if links_to_create > 0 or nfo_changed or art_action not in ("none", "exists"):
-                modified_categories.add(effective_cat)
+                active_targets.update(target_files)
+                if (
+                    links_to_create > 0
+                    or music_res.tags_updated > 0
+                    or music_res.lyrics_written > 0
+                    or music_res.artist_art_action not in ("none", "exists")
+                    or music_res.cover_action not in ("none", "exists")
+                ):
+                    modified_categories.add(effective_cat)
+            else:
+                if planned.nfo_path and planned.nfo_data:
+                    nfo_changed = write_nfo_if_changed(planned.nfo_data, planned.nfo_path, dry_run=dry_run)
+                    if nfo_changed and not dry_run:
+                        summary.nfo_written += 1
+                    target_files.append(planned.nfo_path)
+                    if not dry_run:
+                        manifest_entries.append(
+                            LinkManifestRecord(
+                                item_id=item.id,
+                                drive_root=str(unit.drive_root),
+                                target_path=str(planned.nfo_path),
+                                kind=LinkKind.NFO,
+                            )
+                        )
+
+                existing_poster = _existing_poster(planned)
+                if existing_poster is not None and not force_artwork and item.status == ItemStatus.SYNCED:
+                    art_action = "exists"
+                    target_files.append(existing_poster)
+                    if not dry_run:
+                        manifest_entries.append(
+                            LinkManifestRecord(
+                                item_id=item.id,
+                                drive_root=str(unit.drive_root),
+                                target_path=str(existing_poster),
+                                kind=LinkKind.POSTER,
+                            )
+                        )
+                else:
+                    allow_frame = effective_cat != MediaCategory.BD
+                    if override and override.poster_source == "frame_grab":
+                        online_p = None
+                    else:
+                        online_p = poster_url
+                    art_res = await resolve_artwork(
+                        unit,
+                        planned,
+                        custom_poster_path=custom_p,
+                        custom_fanart_path=custom_f,
+                        online_poster_url=online_p,
+                        online_backdrop_url=backdrop_url,
+                        frame_timestamp_sec=frame_ts,
+                        enable_frame_grab=allow_frame,
+                        client=self.http_client,
+                        cache_dir=poster_cache_dir,
+                        allowed_target_root=target_root,
+                        dry_run=dry_run,
+                    )
+                    art_action = art_res.source
+                    if art_res.poster_path is not None:
+                        if not dry_run:
+                            summary.artwork_resolved += 1
+                            manifest_entries.append(
+                                LinkManifestRecord(
+                                    item_id=item.id,
+                                    drive_root=str(unit.drive_root),
+                                    target_path=str(art_res.poster_path),
+                                    kind=LinkKind.POSTER,
+                                )
+                            )
+                        target_files.append(art_res.poster_path)
+                    if art_res.fanart_path is not None:
+                        if not dry_run:
+                            manifest_entries.append(
+                                LinkManifestRecord(
+                                    item_id=item.id,
+                                    drive_root=str(unit.drive_root),
+                                    target_path=str(art_res.fanart_path),
+                                    kind=LinkKind.FANART,
+                                )
+                            )
+                        target_files.append(art_res.fanart_path)
+
+                active_targets.update(target_files)
+                if links_to_create > 0 or nfo_changed or art_action not in ("none", "exists"):
+                    modified_categories.add(effective_cat)
 
             summary.plans.append(
                 SyncPlanItem(
@@ -576,6 +736,8 @@ class PipelineOrchestrator:
                 tracked = self.db.list_all_manifest_paths()
                 for drv in self.config.drives:
                     for cat in MediaCategory:
+                        if cat.value not in self.config.libraries:
+                            continue
                         troot = Path(drv) / self.config.get_library(cat).target_rel
                         removed = cleanup_orphans(tracked, active_targets, troot, dry_run=False)
                         if removed:
@@ -584,18 +746,33 @@ class PipelineOrchestrator:
 
             for drv in self.config.drives:
                 for cat in MediaCategory:
+                    if cat == MediaCategory.MUSIC or cat.value not in self.config.libraries:
+                        continue
                     troot = Path(drv) / self.config.get_library(cat).target_rel
                     audit = verify_hardlinks(troot)
                     summary.bad_nlink += audit.bad_nlink
 
             if refresh_jellyfin and self.config.jellyfin.refresh_after_sync and self.jellyfin.configured:
                 for cat in sorted(modified_categories, key=lambda c: c.value):
+                    if cat == MediaCategory.MUSIC:
+                        continue
                     lib_name = self.config.get_library(cat).jellyfin_library_name
                     try:
                         if await self.jellyfin.refresh_library(lib_name):
                             summary.jellyfin_refreshed.append(lib_name)
                     except Exception:
                         pass
+
+            if (
+                MediaCategory.MUSIC in modified_categories
+                and self.config.navidrome.refresh_after_sync
+                and self.navidrome.configured
+            ):
+                try:
+                    if await self.navidrome.start_scan():
+                        summary.navidrome_refreshed = True
+                except Exception:
+                    pass
 
         await log(
             "INFO",
@@ -758,6 +935,8 @@ class PipelineOrchestrator:
             return []
         cat = category or item.category
         parsed_raw = item.parsed_json or {}
+        unit_snap = parsed_raw.get("_unit") if isinstance(parsed_raw.get("_unit"), dict) else {}
+        mm = (unit_snap.get("music_meta") or {}) if isinstance(unit_snap, dict) else {}
         query = SearchQuery(
             category=cat,
             query=query_text.strip(),
@@ -766,6 +945,9 @@ class PipelineOrchestrator:
             year=parsed_raw.get("year"),
             catalog_number=parsed_raw.get("catalog_number"),
             languages=self.config.providers.tmdb_languages,
+            track_durations=list(mm.get("track_durations") or []) if cat == MediaCategory.MUSIC else [],
+            track_count=len(mm.get("tracks") or []) if cat == MediaCategory.MUSIC else 0,
+            script_class=str(mm.get("script_class") or "") if cat == MediaCategory.MUSIC else "",
             bypass_cache=bypass_cache,
         )
         return await self.aggregator.search_candidates(query, provider_filter=provider_filter, limit=12)

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 LinkStatus = Literal["linked", "exists", "would_link"]
-DEFAULT_SIDECAR_EXCLUDES: set[str] = {".nfo", ".jpg", ".jpeg", ".png", ".webp"}
+DEFAULT_SIDECAR_EXCLUDES: set[str] = {".nfo", ".jpg", ".jpeg", ".png", ".webp", ".lrc"}
 
 
 class CrossDeviceLinkError(RuntimeError):
@@ -73,6 +73,7 @@ def safe_hardlink(
     allowed_target_root: Path,
     *,
     dry_run: bool = False,
+    preserve_existing_cow: bool = False,
 ) -> LinkStatus:
     """Create an idempotent same-device hardlink from src to dst without copying."""
     _assert_within_root(dst, allowed_target_root)
@@ -91,6 +92,8 @@ def safe_hardlink(
             st_dst = os.stat(dst)
             if (st_dst.st_dev, st_dst.st_ino) == (st_src.st_dev, st_src.st_ino):
                 return "exists"
+            if preserve_existing_cow and dst.is_file() and st_dst.st_nlink == 1:
+                return "exists"
         return "would_link"
 
     _ensure_dir(dst.parent)
@@ -100,6 +103,8 @@ def safe_hardlink(
     if dst.exists():
         st_dst = os.stat(dst)
         if (st_dst.st_dev, st_dst.st_ino) == (st_src.st_dev, st_src.st_ino):
+            return "exists"
+        if preserve_existing_cow and dst.is_file() and st_dst.st_nlink == 1:
             return "exists"
         dst.unlink()
 

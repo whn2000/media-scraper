@@ -5,15 +5,16 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class MediaCategory(StrEnum):
-    """Supported target Jellyfin media library categories."""
+    """Supported target media library categories."""
 
     BD = "bd"
     CONCERTS = "concerts"
     MV = "mv"
+    MUSIC = "music"
 
 
 class DiscRole(StrEnum):
@@ -23,6 +24,8 @@ class DiscRole(StrEnum):
     BDMV = "bdmv"
     MULTI_DISC = "multi_disc"
     MULTI_VERSION = "multi_version"
+    ALBUM = "album"
+    SINGLE_TRACK = "single_track"
 
 
 class ItemStatus(StrEnum):
@@ -62,6 +65,8 @@ class LinkKind(StrEnum):
     NFO = "nfo"
     POSTER = "poster"
     FANART = "fanart"
+    LYRICS = "lyrics"
+    ARTIST_ART = "artist_art"
 
 
 class MediaItemRecord(BaseModel):
@@ -170,4 +175,21 @@ class LinkManifestRecord(BaseModel):
     kind: LinkKind
     st_dev: int | None = None
     st_ino: int | None = None
+    updated_at: str = ""
+
+
+class MusicArtistRecord(BaseModel):
+    """Canonicalized music artist identity keyed cleanly across sources and aliases."""
+
+    id: int | None = None
+    canonical_key: str
+    mb_artist_id: str | None = None
+    canonical_name: str
+    sort_name: str
+    zh_name: str = ""
+    is_chinese: bool = False
+    aliases_json: list[str] = Field(default_factory=list)
+    image_url: str | None = None
+    image_source: str | None = None
+    image_cache_path: str | None = None
     updated_at: str = ""

@@ -18,6 +18,10 @@ libraries:
     source_rel: "mv"
     target_rel: "link/mv"
     jellyfin_library_name: "MV"
+  music:
+    source_rel: "media/music"
+    target_rel: "link/music"
+    jellyfin_library_name: "音乐"
 
 proxy_url: "http://127.0.0.1:20171"
 
@@ -36,6 +40,29 @@ jellyfin:
   url: "http://127.0.0.1:8097"
   api_key: "<JELLYFIN_API_KEY>"
   refresh_after_sync: true
+
+navidrome:
+  url: "http://127.0.0.1:4533"
+  username: "admin"
+  password: "<NAVIDROME_PASSWORD>"
+  refresh_after_sync: true
+
+music:
+  enabled: true
+  space_saving: true
+  force_dirty_rewrite: true
+  max_dirty_rewrite_gb: 30.0
+  min_free_gb: 850.0
+  fetch_lyrics: true
+  bilingual_artists: true
+  write_tags: true
+  require_reflink: true
+  fetch_artist_art: true
+  resolve_artist_mbid: true
+  split_multi_artists: true
+  max_cover_bytes: 18000000
+  max_cover_px: 1600
+  artist_art_max_px: 1000
 
 llm:
   enabled: false

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import unicodedata
+from difflib import SequenceMatcher
 
 from backend.core.config import AppConfig
 from backend.core.db import Database
@@ -13,7 +14,9 @@ from backend.providers.base import BaseProvider, MetadataCandidate, MetadataReco
 from backend.providers.http_client import ProviderHttpClient
 from backend.providers.imvdb import IMVDbProvider
 from backend.providers.itunes import ITunesProvider
+from backend.providers.music_taxonomy import normalize_music_artist, strip_bilingual_parens
 from backend.providers.musicbrainz import MusicBrainzProvider
+from backend.providers.netease import NetEaseProvider
 from backend.providers.tmdb import TMDBProvider
 from backend.providers.vgmdb import VGMdbProvider
 
@@ -117,6 +120,120 @@ def score_candidate(
     return round(max(0.0, min(raw, 0.99)), 4)
 
 
+def _norm_catno(text: str | None) -> str:
+    return re.sub(r"[\s\-_/]+", "", (text or "").strip().lower())
+
+
+def _music_text_sim(a: str, b: str) -> float:
+    a_clean = strip_bilingual_parens(a).strip().lower()
+    b_clean = strip_bilingual_parens(b).strip().lower()
+    if not a_clean or not b_clean:
+        return 0.0
+    if a_clean == b_clean:
+        return 1.0
+    ta = normalize_tokens(a_clean)
+    tb = normalize_tokens(b_clean)
+    tok_sim = 0.0
+    if ta and tb:
+        inter = len(ta & tb)
+        tok_sim = 0.70 * (inter / len(ta)) + 0.30 * (inter / len(ta | tb))
+    seq_sim = SequenceMatcher(None, a_clean, b_clean).ratio()
+    return max(tok_sim, seq_sim)
+
+
+def _duration_match_ratio(local_durs: list[float], remote_durs: list[float], tol_sec: float = 3.5) -> float:
+    if not local_durs or not remote_durs:
+        return 0.0
+    used = [False] * len(remote_durs)
+    matched = 0
+    for ld in local_durs:
+        best_idx = -1
+        best_diff = tol_sec + 1.0
+        for j, rd in enumerate(remote_durs):
+            if used[j]:
+                continue
+            diff = abs(ld - rd)
+            if diff <= tol_sec and diff < best_diff:
+                best_diff = diff
+                best_idx = j
+        if best_idx >= 0:
+            used[best_idx] = True
+            matched += 1
+    return matched / len(local_durs)
+
+
+def score_music_candidate(
+    query: SearchQuery,
+    candidate: MetadataCandidate,
+    aliases: dict[str, str] | None = None,
+) -> float:
+    """Confidence score (0.0-0.99) for music albums combining duration fingerprint, catno, and text."""
+    alias_map = aliases or {}
+    q_title = _apply_aliases_to_text(query.title or query.query, alias_map)
+    c_titles = [_apply_aliases_to_text(candidate.title, alias_map)]
+    if candidate.album and candidate.album != candidate.title:
+        c_titles.append(_apply_aliases_to_text(candidate.album, alias_map))
+    if candidate.original_title:
+        c_titles.append(_apply_aliases_to_text(candidate.original_title, alias_map))
+    alb_sim = max((_music_text_sim(q_title, ct) for ct in c_titles if ct), default=0.0)
+    score = 0.26 * alb_sim
+
+    if query.artists:
+        q_norm = [normalize_music_artist(strip_bilingual_parens(a))[0] for a in query.artists]
+        qa = _normalize_artist_set(q_norm + query.artists, alias_map)
+        if candidate.artists:
+            c_norm = [normalize_music_artist(strip_bilingual_parens(a))[0] for a in candidate.artists]
+            if candidate.artist_zh_hint:
+                c_norm.append(candidate.artist_zh_hint)
+            ca = _normalize_artist_set(c_norm + candidate.artists, alias_map)
+            if qa & ca:
+                score += 0.16 * min(1.0, len(qa & ca) / max(1, len(qa)))
+            else:
+                seq = max(
+                    (_music_text_sim(qa_s, ca_s) for qa_s in q_norm for ca_s in c_norm),
+                    default=0.0,
+                )
+                score += 0.16 * seq if seq >= 0.7 else -0.20
+        else:
+            score += 0.06
+    else:
+        score += 0.08
+
+    if query.track_count and candidate.track_count:
+        diff = abs(query.track_count - candidate.track_count)
+        if diff == 0:
+            score += 0.22
+        elif diff == 1:
+            score += 0.06
+        else:
+            score -= min(0.24, 0.12 + 0.02 * diff)
+
+    if query.track_durations and candidate.track_durations:
+        dur_ratio = _duration_match_ratio(query.track_durations, candidate.track_durations)
+        if dur_ratio > 0:
+            score += 0.30 * dur_ratio
+        else:
+            score -= 0.08
+
+    q_cat = _norm_catno(query.catalog_number)
+    c_cat = _norm_catno(candidate.catalog_number)
+    if q_cat and c_cat and q_cat == c_cat:
+        score += 0.25
+
+    if query.year is not None and candidate.year is not None:
+        ydiff = abs(query.year - candidate.year)
+        if ydiff == 0:
+            score += 0.07
+        elif ydiff == 1:
+            score += 0.04
+        elif ydiff >= 10:
+            score -= 0.08
+        elif ydiff >= 3:
+            score -= 0.04
+
+    return round(max(0.0, min(score, 0.99)), 4)
+
+
 class MetadataAggregator:
     """Category-aware multi-provider search orchestrator and ranker."""
 
@@ -143,6 +260,7 @@ class MetadataAggregator:
             ),
             "itunes": ITunesProvider(self.client),
             "musicbrainz": MusicBrainzProvider(self.client),
+            "netease": NetEaseProvider(self.client),
             "vgmdb": VGMdbProvider(self.client),
             "imvdb": IMVDbProvider(self.client, api_key=config.providers.imvdb_api_key),
         }
@@ -152,6 +270,15 @@ class MetadataAggregator:
             await self.client.aclose()
 
     def _provider_chain(self, category: MediaCategory, query: SearchQuery) -> list[str]:
+        if category == MediaCategory.MUSIC:
+            chain = ["itunes", "netease", "musicbrainz"]
+            if (
+                _CJK_RE.search(query.query)
+                or query.catalog_number
+                or query.script_class in {"japanese", "chinese"}
+            ):
+                chain.append("vgmdb")
+            return chain
         if category == MediaCategory.BD:
             return ["tmdb", "vgmdb"] if query.catalog_number else ["tmdb"]
         if category == MediaCategory.CONCERTS:
@@ -193,7 +320,8 @@ class MetadataAggregator:
                 if key in seen:
                     continue
                 seen.add(key)
-                scored = cand.model_copy(update={"score": score_candidate(query, cand, alias_map)})
+                scorer = score_music_candidate if query.category == MediaCategory.MUSIC else score_candidate
+                scored = cand.model_copy(update={"score": scorer(query, cand, alias_map)})
                 merged.append(scored)
 
         merged.sort(key=lambda c: c.score, reverse=True)

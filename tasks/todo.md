@@ -57,3 +57,8 @@
   - Acceptance: `docker compose config` validates cleanly; full backend + frontend + lint checks green.
   - Verify: `docker compose config` and full `pytest` + `ruff` + `npm run build`
   - Files: `Dockerfile`, `.dockerignore`, `compose.yaml`, `README.md`
+
+## Milestone 5: `music-library` Integration (`v1.1.0`)
+- [x] Task: Phase A — Spec, `mutagen` dep, `NavidromeConfig`/`MusicConfig`, `scanner/music.py`, NetEase/lyrics/taxonomy providers, safe CoW/Padding tagger, `navidrome.py`, and music unit tests
+- [x] Task: Phase B — Orchestrator `music` scan/sync & Navidrome trigger, API endpoints, Vue 3 UI (`music` category + Navidrome settings), full local test & lint verification
+- [x] Task: Phase C — Anti-split MBID artist identity, multi-artist splitting, local artist.jpg portrait caching, and live/full verification

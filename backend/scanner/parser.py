@@ -223,9 +223,78 @@ def _detect_artist_anywhere(text: str, alias_map: dict[str, str]) -> list[str]:
     return []
 
 
+def _parse_music_unit(unit: DiscoveredUnit, alias_map: dict[str, str]) -> ParsedMedia:
+    """Parse a music album/single unit from embedded tags plus folder anchors."""
+    meta = unit.music_meta or {}
+    raw_name = unit.display_name or unit.source_path.stem
+    lower_map = {k.lower(): v for k, v in alias_map.items()}
+
+    def _norm_artist(name: str) -> str:
+        clean = name.strip()
+        return alias_map.get(clean, lower_map.get(clean.lower(), clean))
+
+    folder_clean = re.sub(r"\[[^\]]*\]|\{[^\}]*\}|\((?:19|20)\d{2}[^\)]*\)", " ", raw_name)
+    folder_clean = re.sub(
+        r"\b(?:FLAC|WAV|CUE|LOG|PNG|EAC|WEB|HI-?RES|24BIT|ALBUM|SINGLE|OST)\b",
+        " ",
+        folder_clean,
+        flags=re.IGNORECASE,
+    )
+    folder_clean = re.sub(r"\s+", " ", folder_clean).strip(" -_")
+
+    folder_artist = ""
+    folder_title = folder_clean
+    if " - " in folder_clean:
+        left, right = folder_clean.split(" - ", 1)
+        folder_artist, folder_title = left.strip(), right.strip()
+    elif "／" in folder_clean:
+        left, right = folder_clean.rsplit("／", 1)
+        folder_title, folder_artist = left.strip(), right.strip()
+
+    tag_artist = str(meta.get("artist_name") or "").strip()
+    tag_album = str(meta.get("album_name") or "").strip()
+    split_aa = bool(meta.get("split_album_artist"))
+    was_dirty = bool(meta.get("was_dirty"))
+
+    chosen_artist = (
+        tag_artist if (tag_artist and not split_aa and "unknown" not in tag_artist.lower()) else folder_artist
+    )
+    artists = [_norm_artist(chosen_artist)] if chosen_artist else []
+    title = tag_album if (tag_album and "unknown" not in tag_album.lower()) else (folder_title or raw_name)
+
+    year = meta.get("year")
+    premiered = meta.get("release_date")
+    catno = meta.get("catalog_number")
+    version_tag = meta.get("version_hint")
+    clean_query = f"{' '.join(artists)} {title}".strip() if artists else title
+
+    if was_dirty:
+        confidence = 0.55
+    elif artists and title and (year or catno):
+        confidence = 0.90
+    elif artists and title:
+        confidence = 0.80
+    else:
+        confidence = 0.50
+
+    return ParsedMedia(
+        artists=artists,
+        title=title,
+        year=year,
+        premiered=premiered,
+        version_tag=version_tag,
+        catalog_number=catno,
+        clean_query=clean_query,
+        confidence=confidence,
+        parse_reasons=["music_dirty_tags" if was_dirty else "music_tags_and_anchors"],
+    )
+
+
 def parse_unit(unit: DiscoveredUnit, aliases: dict[str, str] | None = None) -> ParsedMedia:
     """Parse a DiscoveredUnit into cleaned title/artists/year/version/query using general rules."""
     alias_map = _default_alias_map() if aliases is None else aliases
+    if unit.category == MediaCategory.MUSIC:
+        return _parse_music_unit(unit, alias_map)
     reasons: list[str] = []
 
     raw_name = unit.display_name or unit.source_path.name

@@ -498,6 +498,7 @@ onMounted(() => {
                     <option value="">全部数据源</option>
                     <option value="tmdb">TMDB</option>
                     <option value="itunes">iTunes</option>
+                    <option value="netease">NetEase 网易云</option>
                     <option value="musicbrainz">MusicBrainz</option>
                     <option value="vgmdb">VGMdb</option>
                     <option value="imvdb">IMVDb</option>
@@ -549,6 +550,7 @@ onMounted(() => {
                       <option value="bd">bd (BD 原盘)</option>
                       <option value="concerts">concerts (演唱会)</option>
                       <option value="mv">mv (音乐录影带)</option>
+                      <option value="music">music (音乐专辑)</option>
                     </select>
                   </div>
 

@@ -63,13 +63,22 @@ def _find_preview_artwork(
     if item.target_files_json:
         for raw in item.target_files_json:
             cand = Path(raw)
-            if cand.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"} and "poster" in cand.stem.lower():
+            if cand.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"} and (
+                "poster" in cand.stem.lower() or "cover" in cand.stem.lower()
+            ):
                 if cand.is_file() and is_artwork_path_allowed(cand, config):
                     return cand
 
     if item.target_dir:
         tdir = Path(item.target_dir)
-        for name in ("poster.jpg", "poster.png", "poster.webp"):
+        for name in (
+            "poster.jpg",
+            "poster.png",
+            "poster.webp",
+            "cover.jpg",
+            "cover.png",
+            "cover.webp",
+        ):
             cand = tdir / name
             if cand.is_file() and is_artwork_path_allowed(cand, config):
                 return cand

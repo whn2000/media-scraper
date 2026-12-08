@@ -238,6 +238,90 @@ def plan_mv_layout(
     )
 
 
+def plan_music_layout(
+    unit: DiscoveredUnit,
+    meta: NfoData,
+    target_root: Path,
+    *,
+    source_rel: str = "media/music",
+    used_dirs: set[str] | None = None,
+) -> PlannedOutput:
+    """Plan space-saving mirrored album or `_Singles/<stem>` music hardlink layout."""
+    if unit.disc_role == DiscRole.SINGLE_TRACK or unit.source_path.is_file():
+        stem = _ILLEGAL_CHARS_RE.sub("_", unit.source_path.stem).strip(" .") or "track"
+        folder_name = f"_Singles/{stem}"
+        target_dir = target_root / "_Singles" / stem
+        links = [
+            PlannedMediaLink(
+                source_path=unit.source_path,
+                target_path=target_dir / unit.source_path.name,
+                is_tree=False,
+                kind=LinkKind.MEDIA,
+            )
+        ]
+        return PlannedOutput(
+            target_dir=target_dir,
+            folder_name=folder_name,
+            links=links,
+            nfo_path=None,
+            poster_stem=target_dir / "cover",
+            fanart_stem=None,
+            nfo_data=None,
+        )
+
+    music_meta = unit.music_meta or {}
+    leaf_dirs = music_meta.get("leaf_dirs") or []
+    src_base = unit.drive_root / source_rel
+    if leaf_dirs:
+        rel_dir = Path(str(leaf_dirs[0]))
+    elif unit.source_path.is_relative_to(src_base):
+        rel_dir = unit.source_path.relative_to(src_base)
+    else:
+        artist_part = sanitize_filename(meta.artists[0] if meta.artists else "Unknown Artist")
+        alb_part = sanitize_filename(meta.album or meta.title or unit.source_path.name)
+        rel_dir = Path(artist_part) / alb_part
+
+    folder_name = _unique_folder(rel_dir.as_posix(), used_dirs)
+    target_dir = target_root / Path(folder_name)
+
+    track_entries = music_meta.get("tracks") or []
+    track_paths: list[Path] = []
+    for t in track_entries:
+        if not isinstance(t, dict):
+            continue
+        if t.get("path"):
+            track_paths.append(Path(str(t["path"])))
+        elif t.get("rel_path"):
+            track_paths.append(src_base / Path(str(t["rel_path"])))
+        elif t.get("filename") and unit.source_path.is_dir():
+            track_paths.append(unit.source_path / str(t["filename"]))
+    if not track_paths and unit.source_path.is_dir():
+        from backend.scanner.music import AUDIO_EXTS
+
+        track_paths = sorted(
+            p for p in unit.source_path.iterdir() if p.is_file() and p.suffix.lower() in AUDIO_EXTS
+        )
+
+    links = [
+        PlannedMediaLink(
+            source_path=tp,
+            target_path=target_dir / tp.name,
+            is_tree=False,
+            kind=LinkKind.MEDIA,
+        )
+        for tp in track_paths
+    ]
+    return PlannedOutput(
+        target_dir=target_dir,
+        folder_name=folder_name,
+        links=links,
+        nfo_path=None,
+        poster_stem=target_dir / "cover",
+        fanart_stem=None,
+        nfo_data=None,
+    )
+
+
 def plan_layout(
     unit: DiscoveredUnit,
     meta: NfoData,
@@ -252,4 +336,6 @@ def plan_layout(
         return plan_bd_layout(unit, meta, target_root, disc_number=disc_number, used_dirs=used_dirs)
     if unit.category == MediaCategory.CONCERTS:
         return plan_concert_layout(unit, meta, target_root, used_dirs=used_dirs)
+    if unit.category == MediaCategory.MUSIC:
+        return plan_music_layout(unit, meta, target_root, used_dirs=used_dirs)
     return plan_mv_layout(unit, meta, target_root, version_tag=version_tag, used_dirs=used_dirs)

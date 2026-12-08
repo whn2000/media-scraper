@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -46,6 +47,7 @@ class DiscoveredUnit(BaseModel):
     file_size: int | None = None
     source_inode: str | None = None
     probe: ProbeInfo | None = None
+    music_meta: dict[str, Any] | None = None
 
 
 class ParsedMedia(BaseModel):

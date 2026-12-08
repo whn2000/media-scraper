@@ -62,8 +62,8 @@ x-casaos:
     en_us: Media Scraper
     zh_cn: Media Scraper 媒体刮削
   tagline:
-    en_us: BD / Concert / MV automated scraper with PT hardlink safety
-    zh_cn: BD原盘 / 演唱会 / MV 自动刮削与 PT 硬链接工作台
+    en_us: BD / Concert / MV / Music automated scraper with PT hardlink & CoW safety
+    zh_cn: BD原盘 / 演唱会 / MV / 音乐 自动刮削与 PT 硬链接工作台
   description:
-    en_us: Automated metadata scraping, Jellyfin 12.4+ NFO/artwork generation, FFmpeg frame capture, and web review UI across physical drives without breaking PT seeding.
-    zh_cn: 面向 BD 原盘、演唱会与 MV 的多物理盘同盘硬链接整理、多源刮削、FFmpeg 视频抽帧与 Jellyfin 12.4 联动审核工作台。
+    en_us: Automated metadata scraping, Jellyfin 12.4+ NFO/artwork, Navidrome music tagging & bilingual LRC lyrics, FFmpeg frame capture, and web review UI across physical drives without breaking PT seeding.
+    zh_cn: 面向 BD 原盘、演唱会、MV 与音乐专辑的多物理盘同盘硬链接整理、多源音视频刮削、双语歌词、CoW 安全标签写入与 Jellyfin / Navidrome 联动工作台。

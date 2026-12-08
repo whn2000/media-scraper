@@ -1,4 +1,4 @@
-export type MediaCategory = 'bd' | 'concerts' | 'mv'
+export type MediaCategory = 'bd' | 'concerts' | 'mv' | 'music'
 export type ItemStatus =
   | 'discovered'
   | 'parsed'
@@ -17,6 +17,9 @@ export interface HealthStatus {
   jellyfin_version: string | null
   jellyfin_server: string | null
   jellyfin_error: string | null
+  navidrome_ok: boolean | null
+  navidrome_version: string | null
+  navidrome_error: string | null
   job_running: boolean
 }
 
@@ -175,6 +178,29 @@ export interface SettingsData {
     url: string
     api_key: string
     refresh_after_sync: boolean
+  }
+  navidrome: {
+    url: string
+    username: string
+    password: string
+    refresh_after_sync: boolean
+  }
+  music: {
+    enabled: boolean
+    space_saving: boolean
+    force_dirty_rewrite: boolean
+    max_dirty_rewrite_gb: number
+    min_free_gb: number
+    fetch_lyrics: boolean
+    bilingual_artists: boolean
+    write_tags: boolean
+    require_reflink: boolean
+    fetch_artist_art: boolean
+    resolve_artist_mbid: boolean
+    split_multi_artists: boolean
+    max_cover_bytes: number
+    max_cover_px: number
+    artist_art_max_px: number
   }
   llm: {
     enabled: boolean
@@ -337,7 +363,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  testSettings: (target: 'jellyfin' | 'tmdb' | 'proxy' | 'llm') =>
+  testSettings: (target: 'jellyfin' | 'navidrome' | 'tmdb' | 'proxy' | 'llm') =>
     requestJson<{ target: string; ok: boolean; detail: string }>('/api/settings/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

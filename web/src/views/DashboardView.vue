@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Disc3,
   Film,
+  Headphones,
   Music,
   Play,
   RefreshCw,
@@ -16,7 +17,7 @@ import LogConsole from '../components/LogConsole.vue'
 import { useAppStore } from '../stores/app'
 
 const store = useAppStore()
-const selectedCategory = ref<'' | 'bd' | 'concerts' | 'mv'>('')
+const selectedCategory = ref<'' | 'bd' | 'concerts' | 'mv' | 'music'>('')
 
 const pendingReview = computed(() => store.stats?.by_status?.needs_review ?? 0)
 const syncedCount = computed(() => store.stats?.by_status?.synced ?? 0)
@@ -46,24 +47,25 @@ function catsArg() {
 <template>
   <div class="space-y-5">
     <section class="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <h1 class="text-xl font-bold">工作台总览</h1>
-        <p class="text-sm text-[var(--text-secondary)]">
-          管理多物理盘同盘硬链接、元信息匹配与 Jellyfin 12.4 媒体库刷新
-        </p>
-      </div>
+        <div>
+          <h1 class="text-xl font-bold">工作台总览</h1>
+          <p class="text-sm text-[var(--text-secondary)]">
+            管理多物理盘同盘硬链接、元信息匹配与 Jellyfin / Navidrome 媒体库刷新
+          </p>
+        </div>
 
-      <div class="flex flex-wrap items-center gap-2">
-        <select
-          v-model="selectedCategory"
-          aria-label="筛选分类范围"
-          class="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-2 text-sm"
-        >
-          <option value="">全部分类</option>
-          <option value="bd">仅 BD 原盘</option>
-          <option value="concerts">仅 演唱会</option>
-          <option value="mv">仅 MV</option>
-        </select>
+        <div class="flex flex-wrap items-center gap-2">
+          <select
+            v-model="selectedCategory"
+            aria-label="筛选分类范围"
+            class="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-card)] px-3 py-2 text-sm"
+          >
+            <option value="">全部分类</option>
+            <option value="bd">仅 BD 原盘</option>
+            <option value="concerts">仅 演唱会</option>
+            <option value="mv">仅 MV</option>
+            <option value="music">仅 音乐</option>
+          </select>
 
         <button
           type="button"
@@ -97,7 +99,7 @@ function catsArg() {
       </div>
     </section>
 
-    <section class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+    <section class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-6">
       <div class="ms-card p-4">
         <div class="flex items-center justify-between text-xs text-[var(--text-secondary)]">
           <span>BD 原盘</span>
@@ -120,6 +122,14 @@ function catsArg() {
           <Music class="h-4 w-4 text-emerald-400" />
         </div>
         <div class="mt-2 text-2xl font-bold">{{ store.stats?.by_category?.mv ?? 0 }}</div>
+      </div>
+
+      <div class="ms-card p-4">
+        <div class="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+          <span>音乐专辑</span>
+          <Headphones class="h-4 w-4 text-violet-400" />
+        </div>
+        <div class="mt-2 text-2xl font-bold">{{ store.stats?.by_category?.music ?? 0 }}</div>
       </div>
 
       <RouterLink
@@ -181,6 +191,28 @@ function catsArg() {
               ? `已连接 (${store.health.jellyfin_version ?? '12.4+'})`
               : store.health?.jellyfin_ok === false
                 ? `异常 (${store.health.jellyfin_error ?? '连接失败'})`
+                : '未配置'
+          }}
+        </span>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <CheckCircle2
+          class="h-4 w-4"
+          :class="
+            store.health?.navidrome_ok === true
+              ? 'text-emerald-500'
+              : store.health?.navidrome_ok === false
+                ? 'text-rose-500'
+                : 'text-[var(--text-secondary)]'
+          "
+        />
+        <span>
+          Navidrome:
+          {{
+            store.health?.navidrome_ok === true
+              ? `已连接 (${store.health.navidrome_version ?? 'OK'})`
+              : store.health?.navidrome_ok === false
+                ? `异常 (${store.health.navidrome_error ?? '连接失败'})`
                 : '未配置'
           }}
         </span>

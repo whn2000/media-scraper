@@ -32,7 +32,7 @@ def test_db_initializes_wal_and_seeded_aliases_idempotently(tmp_path: Path) -> N
 
     assert str(journal).lower() == "wal"
     assert fk == 1
-    assert [row[0] for row in migrations] == [1]
+    assert [row[0] for row in migrations] == [1, 2]
 
     aliases = db.get_alias_map()
     assert aliases["KAF"] == "花譜"

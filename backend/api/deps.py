@@ -13,6 +13,7 @@ from fastapi import HTTPException, Request, status
 from backend.core.config import AppConfig
 from backend.core.db import Database
 from backend.output.jellyfin import JellyfinClient
+from backend.output.navidrome import NavidromeClient
 from backend.pipeline.engine import PipelineOrchestrator
 from backend.pipeline.scheduler import PipelineScheduler
 from backend.providers.aggregator import MetadataAggregator
@@ -78,6 +79,12 @@ def build_orchestrator(
             api_key=config.jellyfin.api_key,
             proxy_url=config.proxy_url,
         )
+        nv_client = NavidromeClient(
+            base_url=config.navidrome.url,
+            username=config.navidrome.username,
+            password=config.navidrome.password,
+            proxy_url=config.proxy_url,
+        )
     elif isinstance(injected_client, httpx.AsyncClient):
         transport = getattr(injected_client, "_transport", None)
         p_client = ProviderHttpClient(
@@ -104,6 +111,18 @@ def build_orchestrator(
             timeout=10.0,
             headers={"Authorization": f'MediaBrowser Token="{jf_client.api_key}"'},
         )
+        nv_client = NavidromeClient(
+            base_url=config.navidrome.url,
+            username=config.navidrome.username,
+            password=config.navidrome.password,
+            proxy_url=config.proxy_url,
+        )
+        extra_close.append(nv_client._client)
+        nv_client._client = httpx.AsyncClient(
+            base_url=nv_client.base_url or "http://127.0.0.1:4533",
+            transport=transport,
+            timeout=10.0,
+        )
     else:
         p_client = ProviderHttpClient(
             db=db,
@@ -115,6 +134,12 @@ def build_orchestrator(
             api_key=config.jellyfin.api_key,
             proxy_url=config.proxy_url,
         )
+        nv_client = NavidromeClient(
+            base_url=config.navidrome.url,
+            username=config.navidrome.username,
+            password=config.navidrome.password,
+            proxy_url=config.proxy_url,
+        )
 
     orchestrator = PipelineOrchestrator(
         config,
@@ -122,9 +147,11 @@ def build_orchestrator(
         http_client=p_client,
         aggregator=MetadataAggregator(config, db, client=p_client),
         jellyfin=jf_client,
+        navidrome=nv_client,
     )
     orchestrator._owns_client = not isinstance(injected_client, ProviderHttpClient)
     orchestrator._owns_jf = True
+    orchestrator._owns_navidrome = True
     return orchestrator, transport, extra_close
 
 

@@ -11,6 +11,7 @@ from backend.core.db import Database
 from backend.core.models import DiscRole, MediaCategory
 from backend.scanner.bdmv import IMAGE_EXTS, VIDEO_EXTS, discover_bd_entry
 from backend.scanner.models import CompanionFile, DiscoveredUnit
+from backend.scanner.music import discover_music_drive
 from backend.scanner.probe import probe_media
 
 _DAY_RE = re.compile(r"\bDAY[-_\s]*0*(\d+)\b", re.IGNORECASE)
@@ -284,7 +285,10 @@ def discover_all(
     run_probe: bool = True,
 ) -> list[DiscoveredUnit]:
     """Scan all configured physical drives and return discovered units."""
-    selected = set(categories or [MediaCategory.BD, MediaCategory.CONCERTS, MediaCategory.MV])
+    default_cats = [MediaCategory.BD, MediaCategory.CONCERTS, MediaCategory.MV]
+    if config.music.enabled and MediaCategory.MUSIC.value in config.libraries:
+        default_cats.append(MediaCategory.MUSIC)
+    selected = set(categories or default_cats)
     discovered: list[DiscoveredUnit] = []
 
     for drv_str in config.drives:
@@ -292,24 +296,33 @@ def discover_all(
         if not drive_root.is_dir():
             continue
 
-        if MediaCategory.BD in selected:
+        if MediaCategory.BD in selected and MediaCategory.BD.value in config.libraries:
             bd_root = drive_root / config.get_library(MediaCategory.BD).source_rel
             if bd_root.is_dir():
                 for entry in sorted(bd_root.iterdir()):
                     discovered.extend(discover_bd_entry(drive_root, bd_root, entry))
 
-        if MediaCategory.CONCERTS in selected:
+        if MediaCategory.CONCERTS in selected and MediaCategory.CONCERTS.value in config.libraries:
             live_root = drive_root / config.get_library(MediaCategory.CONCERTS).source_rel
             if live_root.is_dir():
                 for entry in sorted(live_root.iterdir()):
                     discovered.extend(discover_concerts_entry(drive_root, live_root, entry))
 
-        if MediaCategory.MV in selected:
+        if MediaCategory.MV in selected and MediaCategory.MV.value in config.libraries:
             mv_root = drive_root / config.get_library(MediaCategory.MV).source_rel
             discovered.extend(discover_mv_drive(drive_root, mv_root))
 
+        if (
+            MediaCategory.MUSIC in selected
+            and config.music.enabled
+            and MediaCategory.MUSIC.value in config.libraries
+        ):
+            music_root = drive_root / config.get_library(MediaCategory.MUSIC).source_rel
+            discovered.extend(discover_music_drive(drive_root, music_root, db=db))
+
     if run_probe:
         for unit in discovered:
-            unit.probe = probe_media(unit.source_path, db=db)
+            if unit.category != MediaCategory.MUSIC:
+                unit.probe = probe_media(unit.source_path, db=db)
 
     return discovered

@@ -62,6 +62,7 @@ onMounted(() => {
           <option value="bd">BD 原盘</option>
           <option value="concerts">演唱会</option>
           <option value="mv">MV</option>
+          <option value="music">音乐</option>
         </select>
         <div class="flex items-center gap-1.5">
           <input

@@ -17,6 +17,10 @@ DEFAULT_MIN_INTERVALS: dict[str, float] = {
     "musicbrainz": 1.05,
     "vgmdb": 1.00,
     "imvdb": 0.50,
+    "netease": 0.40,
+    "lrclib": 0.30,
+    "deezer": 0.30,
+    "wikidata": 0.40,
 }
 
 _RETRY_STATUSES = {429, 502, 503, 504}

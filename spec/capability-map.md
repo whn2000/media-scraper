@@ -18,8 +18,9 @@ It replaces hardcoded per-file NAS maintenance scripts (`sync_bd_links.py`, `syn
 | `nfo-artwork-jellyfin` | Jellyfin 12.4 layout engine (`bd`/`concerts`/`mv`), `<movie>` & `<musicvideo>` NFO reader/writer, artwork pipeline + `ffmpeg` non-black frame grabber, Jellyfin 12.4 API client | `core-storage` | [`SPEC-nfo-artwork-jellyfin.md`](SPEC-nfo-artwork-jellyfin.md) |
 | `pipeline-orchestrator` | End-to-end state machine, confidence gating, dry-run diff preview, manual override persistence, scheduler & webhook trigger, NAS inode-based legacy importer | `media-scanner`, `metadata-providers`, `nfo-artwork-jellyfin` | [`SPEC-pipeline-orchestrator.md`](SPEC-pipeline-orchestrator.md) |
 | `web-review-ui` | FastAPI REST/SSE API, Vue 3 + Tailwind review workbench & library/rules/settings UI, single-image Docker + Dockge/`x-casaos` packaging | `pipeline-orchestrator` | [`SPEC-web-review-ui.md`](SPEC-web-review-ui.md) |
+| `music-library` | Music discovery (`media/music` → `link/music`, `_Singles`), duration-fingerprinted scraping (NetEase/iTunes/MB/VGMdb), bilingual artist/genre/LRC lyrics, Btrfs CoW & FLAC padding-safe tagger, Navidrome REST client | `core-storage`, `metadata-providers`, `pipeline-orchestrator` | [`SPEC-music-library.md`](SPEC-music-library.md) |
 
-**Build order:** `core-storage` → (`media-scanner`, `metadata-providers`, `nfo-artwork-jellyfin`) → `pipeline-orchestrator` → `web-review-ui`
+**Build order:** `core-storage` → (`media-scanner`, `metadata-providers`, `nfo-artwork-jellyfin`) → `pipeline-orchestrator` → `web-review-ui` → `music-library`
 
 ---
 

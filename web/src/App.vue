@@ -43,7 +43,7 @@ const themeLabel = computed(() =>
           <Disc3 class="h-6 w-6 text-[var(--accent)]" />
           <div>
             <div class="text-sm font-bold tracking-tight">Media Scraper</div>
-            <div class="text-xs text-[var(--text-secondary)]">BD原盘 · 演唱会 · MV 刮削工作台</div>
+            <div class="text-xs text-[var(--text-secondary)]">BD原盘 · 演唱会 · MV · 音乐 刮削工作台</div>
           </div>
         </div>
 

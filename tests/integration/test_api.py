@@ -15,7 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from backend.core.config import AppConfig, JellyfinConfig, ProvidersConfig
+from backend.core.config import AppConfig, JellyfinConfig, NavidromeConfig, ProvidersConfig
 from backend.core.db import Database
 from backend.core.models import ItemStatus, MediaCategory
 
@@ -82,6 +82,12 @@ def api_env(tmp_path: Path):
         jellyfin=JellyfinConfig(
             url="http://jellyfin.local:8097",
             api_key="secret_jf_key_4321",
+            refresh_after_sync=True,
+        ),
+        navidrome=NavidromeConfig(
+            url="http://navidrome.local:4533",
+            username="admin",
+            password="nv_secret_8888",
             refresh_after_sync=True,
         ),
     )
@@ -171,6 +177,18 @@ def api_env(tmp_path: Path):
             )
         if "jellyfin.local:8097/Library/Refresh" in url:
             return httpx.Response(204)
+        if "navidrome.local:4533/rest/ping" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "subsonic-response": {
+                        "status": "ok",
+                        "version": "1.16.1",
+                        "type": "navidrome",
+                        "serverVersion": "0.53.3",
+                    }
+                },
+            )
         if "generativelanguage.googleapis.com/v1beta/models" in url:
             goog_key = request.headers.get("x-goog-api-key")
             auth_hdr = request.headers.get("authorization")
@@ -232,9 +250,12 @@ def test_health_stats_and_security_headers(api_env: dict[str, object]) -> None:
         assert res.status_code == 200
         body = res.json()
         assert body["status"] == "ok"
+        assert body["version"] == "1.1.0"
         assert "ffmpeg_available" in body
         assert isinstance(body["ffmpeg_available"], bool)
         assert body["jellyfin_ok"] is True
+        assert body["navidrome_ok"] is True
+        assert body["navidrome_version"] == "0.53.3"
         assert res.headers.get("X-Content-Type-Options") == "nosniff"
         assert res.headers.get("X-Frame-Options") == "SAMEORIGIN"
 
@@ -425,21 +446,32 @@ def test_settings_masking_preservation_test_and_spa_fallback(api_env: dict[str, 
         settings = get_res.json()
         assert settings["providers"]["tmdb_read_token"] == "***9876"
         assert settings["jellyfin"]["api_key"] == "***4321"
+        assert settings["navidrome"]["password"] == "***8888"
         assert "secret_tmdb_token_9876" not in get_res.text
         assert "secret_jf_key_4321" not in get_res.text
+        assert "nv_secret_8888" not in get_res.text
 
         # Send masked secret back unchanged; underlying secret must be preserved
         updated_payload = dict(settings)
         updated_payload["scan_interval_minutes"] = 30
+        updated_payload["music"]["min_free_gb"] = 900.0
         put_res = client.put("/api/settings", json=updated_payload)
         assert put_res.status_code == 200
         assert put_res.json()["scan_interval_minutes"] == 30
+        assert put_res.json()["music"]["min_free_gb"] == 900.0
         assert put_res.json()["providers"]["tmdb_read_token"] == "***9876"
+        assert put_res.json()["navidrome"]["password"] == "***8888"
         assert api_env["config"].providers.tmdb_read_token == "secret_tmdb_token_9876"  # type: ignore[union-attr]
+        assert api_env["config"].navidrome.password == "nv_secret_8888"  # type: ignore[union-attr]
 
         test_jf = client.post("/api/settings/test", json={"target": "jellyfin"})
         assert test_jf.status_code == 200
         assert test_jf.json()["ok"] is True
+
+        test_nv = client.post("/api/settings/test", json={"target": "navidrome"})
+        assert test_nv.status_code == 200
+        assert test_nv.json()["ok"] is True
+        assert "0.53.3" in test_nv.json()["detail"]
 
         # SPA static serving vs /api/* 404 JSON isolation
         root_html = client.get("/")

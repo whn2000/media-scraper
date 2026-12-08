@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends
 
 from backend.api.deps import AppState, get_state
 from backend.core.hardlink import verify_hardlinks
+from backend.core.models import MediaCategory
 
 router = APIRouter(prefix="/api", tags=["health"])
 
@@ -30,14 +31,26 @@ async def get_health(state: AppState = Depends(get_state)) -> dict[str, Any]:
         jf_server = jf_status.server_name
         jf_error = jf_status.error
 
+    nv_ok: bool | None = None
+    nv_version: str | None = None
+    nv_error: str | None = None
+    if state.orchestrator.navidrome.configured:
+        nv_status = await state.orchestrator.navidrome.health_check()
+        nv_ok = nv_status.ok
+        nv_version = nv_status.server_version
+        nv_error = nv_status.error
+
     return {
         "status": "ok",
-        "version": "1.0.0",
+        "version": "1.1.0",
         "ffmpeg_available": ffmpeg_available,
         "jellyfin_ok": jf_ok,
         "jellyfin_version": jf_version,
         "jellyfin_server": jf_server,
         "jellyfin_error": jf_error,
+        "navidrome_ok": nv_ok,
+        "navidrome_version": nv_version,
+        "navidrome_error": nv_error,
         "job_running": state.scheduler.is_running,
     }
 
@@ -51,7 +64,9 @@ async def get_stats(state: AppState = Depends(get_state)) -> dict[str, Any]:
     bad_paths: list[str] = []
 
     for drive in state.config.drives:
-        for lib in state.config.libraries.values():
+        for lib_key, lib in state.config.libraries.items():
+            if lib_key == MediaCategory.MUSIC.value:
+                continue
             target_root = Path(drive) / lib.target_rel
             if not target_root.is_dir():
                 continue

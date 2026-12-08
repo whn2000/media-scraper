@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -22,6 +24,7 @@ from backend.core.models import (
     ManualOverrideRecord,
     MediaCategory,
     MediaItemRecord,
+    MusicArtistRecord,
     OverrideAction,
     ProviderCacheRecord,
 )
@@ -117,6 +120,28 @@ def _row_to_override(row: sqlite3.Row) -> ManualOverrideRecord:
         poster_path=row["poster_path"],
         fanart_path=row["fanart_path"],
         frame_timestamp_sec=row["frame_timestamp_sec"],
+        updated_at=row["updated_at"],
+    )
+
+
+def _norm_artist_lookup(name: str) -> str:
+    nfkc = unicodedata.normalize("NFKC", name or "").replace("\u2019", "'").replace("\u2018", "'")
+    return re.sub(r"\s+", " ", nfkc).strip().lower()
+
+
+def _row_to_music_artist(row: sqlite3.Row) -> MusicArtistRecord:
+    return MusicArtistRecord(
+        id=row["id"],
+        canonical_key=row["canonical_key"],
+        mb_artist_id=row["mb_artist_id"],
+        canonical_name=row["canonical_name"],
+        sort_name=row["sort_name"],
+        zh_name=row["zh_name"] or "",
+        is_chinese=bool(row["is_chinese"]),
+        aliases_json=list(_from_json(row["aliases_json"]) or []),
+        image_url=row["image_url"],
+        image_source=row["image_source"],
+        image_cache_path=row["image_cache_path"],
         updated_at=row["updated_at"],
     )
 
@@ -707,3 +732,145 @@ class Database:
         with self.connection() as conn:
             rows = conn.execute("SELECT key, value_json FROM app_settings").fetchall()
             return {r["key"]: json.loads(r["value_json"]) for r in rows}
+
+    # --- music_artists ---
+
+    def get_music_artist_by_mbid(self, mb_artist_id: str) -> MusicArtistRecord | None:
+        clean = (mb_artist_id or "").strip()
+        if not clean:
+            return None
+        with self.connection() as conn:
+            row = conn.execute(
+                "SELECT * FROM music_artists WHERE mb_artist_id = ?",
+                (clean,),
+            ).fetchone()
+            return _row_to_music_artist(row) if row is not None else None
+
+    def find_music_artist_by_alias(self, name: str) -> MusicArtistRecord | None:
+        key = _norm_artist_lookup(name)
+        if not key:
+            return None
+        stripped = re.sub(r"\s*\([^\)]*[\u4e00-\u9fff][^\)]*\)$", "", key).strip()
+        targets = {key, stripped} - {""}
+        with self.connection() as conn:
+            rows = conn.execute("SELECT * FROM music_artists ORDER BY id ASC").fetchall()
+            for row in rows:
+                rec = _row_to_music_artist(row)
+                pool = {
+                    _norm_artist_lookup(rec.canonical_key),
+                    _norm_artist_lookup(rec.canonical_name),
+                    _norm_artist_lookup(rec.zh_name),
+                    *(_norm_artist_lookup(a) for a in rec.aliases_json),
+                } - {""}
+                if targets & pool:
+                    return rec
+            return None
+
+    def upsert_music_artist(self, record: MusicArtistRecord) -> MusicArtistRecord:
+        now = _utc_now()
+        with self.connection() as conn:
+            existing_row: sqlite3.Row | None = None
+            if record.mb_artist_id:
+                existing_row = conn.execute(
+                    "SELECT * FROM music_artists WHERE mb_artist_id = ?",
+                    (record.mb_artist_id,),
+                ).fetchone()
+            if existing_row is None:
+                existing_row = conn.execute(
+                    "SELECT * FROM music_artists WHERE canonical_key = ?",
+                    (record.canonical_key,),
+                ).fetchone()
+
+            if existing_row is None:
+                cur = conn.execute(
+                    """
+                    INSERT INTO music_artists (
+                        canonical_key, mb_artist_id, canonical_name, sort_name, zh_name,
+                        is_chinese, aliases_json, image_url, image_source, image_cache_path, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        record.canonical_key,
+                        record.mb_artist_id,
+                        record.canonical_name,
+                        record.sort_name,
+                        record.zh_name,
+                        1 if record.is_chinese else 0,
+                        _to_json(list(dict.fromkeys(a for a in record.aliases_json if a))),
+                        record.image_url,
+                        record.image_source,
+                        record.image_cache_path,
+                        now,
+                    ),
+                )
+                row = conn.execute(
+                    "SELECT * FROM music_artists WHERE id = ?",
+                    (int(cur.lastrowid),),
+                ).fetchone()
+                assert row is not None
+                return _row_to_music_artist(row)
+
+            existing = _row_to_music_artist(existing_row)
+            merged_aliases: list[str] = []
+            seen_norm: set[str] = set()
+            for a in [
+                *existing.aliases_json,
+                *record.aliases_json,
+                record.canonical_name,
+                existing.canonical_name,
+            ]:
+                clean_a = (a or "").strip()
+                norm_a = _norm_artist_lookup(clean_a)
+                if clean_a and norm_a not in seen_norm:
+                    seen_norm.add(norm_a)
+                    merged_aliases.append(clean_a)
+
+            mb_id = record.mb_artist_id or existing.mb_artist_id
+            zh_name = record.zh_name or existing.zh_name
+            canon_name = existing.canonical_name or record.canonical_name
+            sort_name = record.sort_name or existing.sort_name
+            is_cn = existing.is_chinese or record.is_chinese
+            img_url = record.image_url or existing.image_url
+            img_src = record.image_source or existing.image_source
+            img_cache = record.image_cache_path or existing.image_cache_path
+
+            conn.execute(
+                """
+                UPDATE music_artists SET
+                    mb_artist_id = ?,
+                    canonical_name = ?,
+                    sort_name = ?,
+                    zh_name = ?,
+                    is_chinese = ?,
+                    aliases_json = ?,
+                    image_url = ?,
+                    image_source = ?,
+                    image_cache_path = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    mb_id,
+                    canon_name,
+                    sort_name,
+                    zh_name,
+                    1 if is_cn else 0,
+                    _to_json(merged_aliases),
+                    img_url,
+                    img_src,
+                    img_cache,
+                    now,
+                    existing.id,
+                ),
+            )
+            row = conn.execute("SELECT * FROM music_artists WHERE id = ?", (existing.id,)).fetchone()
+            assert row is not None
+            return _row_to_music_artist(row)
+
+    def list_music_artists(self, limit: int = 200) -> list[MusicArtistRecord]:
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT * FROM music_artists ORDER BY canonical_name ASC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            return [_row_to_music_artist(r) for r in rows]
