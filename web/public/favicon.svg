@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <radialGradient id="bg" cx="35%" cy="28%" r="75%">
+      <stop offset="0%" stop-color="#1e1b4b" />
+      <stop offset="65%" stop-color="#0f172a" />
+      <stop offset="100%" stop-color="#090d1a" />
+    </radialGradient>
+    <linearGradient id="disc" x1="12" y1="12" x2="52" y2="52" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38bdf8" />
+      <stop offset="45%" stop-color="#6366f1" />
+      <stop offset="100%" stop-color="#8b5cf6" />
+    </linearGradient>
+    <linearGradient id="sheen" x1="18" y1="14" x2="46" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e0f2fe" stop-opacity="0.7" />
+      <stop offset="50%" stop-color="#818cf8" stop-opacity="0.15" />
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0.45" />
+    </linearGradient>
+    <linearGradient id="linkGrad" x1="36" y1="36" x2="54" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e0f2fe" />
+      <stop offset="100%" stop-color="#38bdf8" />
+    </linearGradient>
+  </defs>
+
+  <rect width="64" height="64" rx="14" fill="url(#bg)" />
+
+  <!-- Outer optical disc -->
+  <circle cx="31" cy="31" r="19" fill="url(#disc)" />
+  <circle cx="31" cy="31" r="19" fill="url(#sheen)" />
+  <circle cx="31" cy="31" r="18.25" stroke="#c7d2fe" stroke-opacity="0.45" stroke-width="1.5" />
+
+  <!-- Inner hub & spindle hole -->
+  <circle cx="31" cy="31" r="7.5" fill="#0f172a" fill-opacity="0.42" stroke="#e0f2fe" stroke-opacity="0.6" stroke-width="1" />
+  <circle cx="31" cy="31" r="3.4" fill="#0b1120" stroke="#38bdf8" stroke-opacity="0.7" stroke-width="1" />
+
+  <!-- 4-point metadata sparkle (top-right) -->
+  <path
+    d="M48 11 L49.6 15.4 L54 17 L49.6 18.6 L48 23 L46.4 18.6 L42 17 L46.4 15.4 Z"
+    fill="#e0f2fe"
+  />
+  <circle cx="48" cy="17" r="1.4" fill="#34d399" />
+
+  <!-- Twin-link motif (bottom-right) -->
+  <g transform="translate(45 45) rotate(-45)">
+    <rect x="-8.5" y="-3.5" width="9.5" height="6.2" rx="3.1" fill="#0b1120" fill-opacity="0.55" />
+    <rect x="-8.5" y="-3.5" width="9.5" height="6.2" rx="3.1" stroke="url(#linkGrad)" stroke-width="2.2" />
+    <rect x="-1" y="-2.7" width="9.5" height="6.2" rx="3.1" fill="#0b1120" fill-opacity="0.55" />
+    <rect x="-1" y="-2.7" width="9.5" height="6.2" rx="3.1" stroke="#34d399" stroke-width="2.2" />
+  </g>
+</svg>

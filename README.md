@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icon.png" alt="Media Scraper" width="96" height="96" />
+</p>
+
 # Media Scraper — BD 原盘 / 演唱会 / MV / 音乐 自动化刮削与整理工具
 
 专为私有追踪站 (PT) 保种环境、Jellyfin 12.4+ 与 Navidrome 设计的自托管音视频刮削、同物理盘硬链接整理与 Web 审核工作台。

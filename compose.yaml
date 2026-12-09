@@ -55,6 +55,7 @@ x-casaos:
   main: media-scraper
   category: Media
   author: media-scraper
+  icon: https://raw.githubusercontent.com/whn2000/media-scraper/main/assets/icon.png
   port_map: "8765"
   scheme: http
   index: /

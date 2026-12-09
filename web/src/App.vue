@@ -4,7 +4,6 @@ import { RouterLink, RouterView } from 'vue-router'
 import {
   BookOpen,
   ClipboardCheck,
-  Disc3,
   LayoutDashboard,
   Moon,
   Settings,
@@ -40,7 +39,13 @@ const themeLabel = computed(() =>
     >
       <div class="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
         <div class="flex items-center gap-2.5">
-          <Disc3 class="h-6 w-6 text-[var(--accent)]" />
+          <img
+            src="/icon.png"
+            alt="Media Scraper"
+            width="32"
+            height="32"
+            class="h-8 w-8 rounded-lg shadow-sm"
+          />
           <div>
             <div class="text-sm font-bold tracking-tight">Media Scraper</div>
             <div class="text-xs text-[var(--text-secondary)]">BD原盘 · 演唱会 · MV · 音乐 刮削工作台</div>
