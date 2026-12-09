@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "media-scraper"
-version = "1.1.0"
+version = "1.2.0"
 description = "PT-seeding-safe automated scraper, hardlink organizer, NFO/tag/lyrics generator for BD, Concerts, MVs, and Music."
 readme = "README.md"
 requires-python = ">=3.12"

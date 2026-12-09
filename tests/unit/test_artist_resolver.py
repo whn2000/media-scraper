@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from io import BytesIO
 from pathlib import Path
 
@@ -365,3 +366,117 @@ async def test_mb_ja_kanji_alias_not_treated_as_zh_and_country_overrides_kanji(t
         }
     )
     assert zh_picked == "简中译名"
+
+
+@pytest.mark.asyncio
+async def test_fetch_artist_portrait_netease_abroad_and_negative_cache(tmp_path: Path) -> None:
+    from backend.providers.artist_resolver import ResolvedMusicArtist, fetch_artist_portrait
+
+    db = Database(tmp_path / "app.db")
+    db.initialize()
+    cache_dir = tmp_path / "artist_cache"
+    artist = ResolvedMusicArtist(
+        canonical_key="zclear_p",
+        canonical_name="zclear_p",
+        display_name="zclear_p",
+        sort_name="zclear_p",
+        mb_artist_id="mb-zclear-1",
+        aliases=["zclear_p"],
+    )
+
+    async with ProviderHttpClient(
+        db=db,
+        min_intervals={"musicbrainz": 0.0, "deezer": 0.0, "netease": 0.0, "wikidata": 0.0, "artwork": 0.0},
+    ) as client:
+        with respx.mock(assert_all_called=True) as mock_http:
+            mock_http.get("https://api.deezer.com/search/artist").mock(
+                return_value=httpx.Response(200, json={"data": []})
+            )
+            mock_http.get("https://music.163.com/api/search/get/web").mock(
+                return_value=httpx.Response(200, json={"result": "hexpoison", "code": 200, "abroad": True})
+            )
+            mock_http.get("https://musicbrainz.org/ws/2/artist/mb-zclear-1").mock(
+                return_value=httpx.Response(200, json={"relations": []})
+            )
+
+            act1, path1 = await fetch_artist_portrait(
+                artist,
+                tmp_path / "a1" / "artist.jpg",
+                db=db,
+                http_client=client,
+                cache_dir=cache_dir,
+            )
+            assert (act1, path1) == ("none", None)
+            assert db.get_cache("netease:artist:zclear_p") is None
+
+        # Second call for same un-pictured artist hits negative cache with ZERO HTTP calls
+        with respx.mock(assert_all_called=True):
+            act2, path2 = await fetch_artist_portrait(
+                artist,
+                tmp_path / "a2" / "artist.jpg",
+                db=db,
+                http_client=client,
+                cache_dir=cache_dir,
+            )
+            assert (act2, path2) == ("none", None)
+
+
+@pytest.mark.asyncio
+async def test_fetch_artist_portrait_concurrent_dedup_no_tmp_collision(tmp_path: Path) -> None:
+    from backend.providers.artist_resolver import ResolvedMusicArtist, fetch_artist_portrait
+
+    db = Database(tmp_path / "app.db")
+    db.initialize()
+    cache_dir = tmp_path / "artist_cache"
+    jpg_data = _jpeg_bytes((800, 800))
+    artist = ResolvedMusicArtist(
+        canonical_key="sennarin",
+        canonical_name="Sennarin",
+        display_name="Sennarin",
+        sort_name="Sennarin",
+        mb_artist_id="mb-sennarin-1",
+        aliases=["Sennarin"],
+    )
+
+    async with ProviderHttpClient(
+        db=db,
+        min_intervals={"musicbrainz": 0.0, "deezer": 0.0, "netease": 0.0, "wikidata": 0.0, "artwork": 0.0},
+    ) as client:
+        with respx.mock(assert_all_called=True) as mock_http:
+            dz_route = mock_http.get("https://api.deezer.com/search/artist").mock(
+                return_value=httpx.Response(
+                    200,
+                    json={"data": [{"name": "Sennarin", "picture_xl": "https://img.test/sennarin.jpg"}]},
+                )
+            )
+
+            async def _slow_img(_req: httpx.Request) -> httpx.Response:
+                await asyncio.sleep(0.01)
+                return httpx.Response(200, content=jpg_data)
+
+            img_route = mock_http.get("https://img.test/sennarin.jpg").mock(side_effect=_slow_img)
+
+            targets = [tmp_path / f"alb{i}" / "artist.jpg" for i in range(3)]
+            results = await asyncio.gather(
+                *(
+                    fetch_artist_portrait(
+                        artist,
+                        tgt,
+                        db=db,
+                        http_client=client,
+                        cache_dir=cache_dir,
+                    )
+                    for tgt in targets
+                )
+            )
+
+            assert dz_route.call_count == 1
+            assert img_route.call_count == 1
+            assert results[0][0] in ("deezer", "cache")
+            for idx, (act, path) in enumerate(results):
+                assert act in ("deezer", "cache")
+                assert path == targets[idx] and targets[idx].is_file()
+                with Image.open(targets[idx]) as im:
+                    assert im.size == (800, 800)
+            assert list(cache_dir.glob("*.tmp*")) == []
+            assert list(cache_dir.glob(".dl_*")) == []

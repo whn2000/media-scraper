@@ -6,7 +6,10 @@ import difflib
 import re
 import unicodedata
 
+import httpx
+
 from backend.providers.http_client import ProviderHttpClient
+from backend.providers.netease import is_valid_netease_payload, is_valid_netease_result
 
 _NETEASE_SEARCH_URL = "https://music.163.com/api/search/get/web"
 _NETEASE_LYRIC_URL = "https://music.163.com/api/song/lyric"
@@ -121,11 +124,14 @@ async def _fetch_netease_lrc(
             headers=_NETEASE_HEADERS,
             cache_key=f"netease:song_search:{q.lower()}",
             bypass_cache=bypass_cache,
+            cache_validator=is_valid_netease_result,
         )
     except Exception:
         return ("", False, "")
 
-    songs = ((data or {}).get("result") or {}).get("songs") or []
+    if not is_valid_netease_result(data):
+        return ("", False, "")
+    songs = [s for s in (data["result"].get("songs") or []) if isinstance(s, dict)]
     best_id: int | str | None = None
     best_sc = 0.0
     target_dur = float(duration_sec or 0.0)
@@ -153,14 +159,17 @@ async def _fetch_netease_lrc(
             headers=_NETEASE_HEADERS,
             cache_key=f"netease:lyric:{best_id}",
             bypass_cache=bypass_cache,
+            cache_validator=is_valid_netease_payload,
         )
     except Exception:
         return ("", False, "")
 
-    if not isinstance(ldata, dict):
+    if not is_valid_netease_payload(ldata):
         return ("", False, "")
-    orig = str(((ldata.get("lrc") or {}).get("lyric")) or "")
-    trans = str(((ldata.get("tlyric") or {}).get("lyric")) or "")
+    lrc_obj = ldata.get("lrc")
+    tlyric_obj = ldata.get("tlyric")
+    orig = str(lrc_obj.get("lyric") if isinstance(lrc_obj, dict) else "")
+    trans = str(tlyric_obj.get("lyric") if isinstance(tlyric_obj, dict) else "")
     merged, is_bi = merge_bilingual_lrc(orig, trans)
     if not merged:
         return ("", False, "")
@@ -185,18 +194,23 @@ async def _fetch_lrclib_lrc(
     if target_dur > 0:
         params["duration"] = str(int(round(target_dur)))
 
+    get_key = f"lrclib:get:{artist.lower()}:{title.lower()}:{params.get('duration', '')}"
     try:
         data = await client.get_json(
             "lrclib",
             _LRCLIB_GET_URL,
             params=params,
-            cache_key=f"lrclib:get:{artist.lower()}:{title.lower()}:{params.get('duration', '')}",
+            cache_key=get_key,
             bypass_cache=bypass_cache,
         )
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code == 404 and client.db is not None and not bypass_cache:
+            client.db.set_cache(get_key, "lrclib", _LRCLIB_GET_URL, {"_not_found": True}, ttl_days=14)
+        data = None
     except Exception:
         data = None
 
-    if isinstance(data, dict) and data.get("syncedLyrics"):
+    if isinstance(data, dict) and not data.get("_not_found") and data.get("syncedLyrics"):
         merged, _ = merge_bilingual_lrc(str(data["syncedLyrics"]), "")
         if merged:
             return (merged, False, "lrclib_get")

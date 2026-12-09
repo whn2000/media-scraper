@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import uuid
 from pathlib import Path
 
 from mutagen.flac import FLAC, Picture
@@ -72,7 +73,7 @@ def break_cow_if_needed(
     if orig_stat.st_nlink <= 1:
         return False
 
-    tmp = path.with_name(f".{path.name}.cowtmp.{os.getpid()}")
+    tmp = path.with_name(f".{path.name}.cowtmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
     try:
         if require_reflink:
             proc = subprocess.run(
@@ -408,7 +409,7 @@ def _save_pil_rgb_jpeg(img: Image.Image, dst_jpg: Path, max_px: int, quality: in
     if max(w, h) > max_px:
         img.thumbnail((max_px, max_px), Image.Resampling.LANCZOS)
     dst_jpg.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst_jpg.with_name(f".{dst_jpg.stem}.tmp{dst_jpg.suffix}")
+    tmp = dst_jpg.with_name(f".{dst_jpg.stem}.tmp.{uuid.uuid4().hex[:8]}{dst_jpg.suffix}")
     img.save(tmp, format="JPEG", quality=quality, optimize=True)
     os.replace(tmp, dst_jpg)
     return True

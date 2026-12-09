@@ -250,7 +250,7 @@ def test_health_stats_and_security_headers(api_env: dict[str, object]) -> None:
         assert res.status_code == 200
         body = res.json()
         assert body["status"] == "ok"
-        assert body["version"] == "1.1.0"
+        assert body["version"] == "1.2.0"
         assert "ffmpeg_available" in body
         assert isinstance(body["ffmpeg_available"], bool)
         assert body["jellyfin_ok"] is True
@@ -515,3 +515,19 @@ def test_llm_gemini_native_auth_and_model_validation(api_env: dict[str, object])
         ok_test = client.post("/api/settings/test", json={"target": "llm"})
         assert ok_test.status_code == 200
         assert ok_test.json()["ok"] is True
+
+
+def test_scan_endpoint_auto_sync_immediately_links_approved_items(api_env: dict[str, object]) -> None:
+    with _build_client(api_env) as client:
+        scan_res = client.post("/api/jobs/scan", json={"categories": ["mv"], "auto_sync": True})
+        assert scan_res.status_code == 200
+        job = scan_res.json()
+        assert job["status"] == "completed"
+        assert job["summary_json"]["synced_items"] >= 1
+
+        mv_items = client.get("/api/items?category=mv").json()["items"]
+        synced_mv = [it for it in mv_items if it["status"] == ItemStatus.SYNCED.value]
+        assert len(synced_mv) >= 1
+        target_video = next(Path(p) for p in synced_mv[0]["target_files_json"] if p.endswith(".mp4"))
+        assert target_video.is_file()
+        assert os.stat(target_video).st_nlink >= 2

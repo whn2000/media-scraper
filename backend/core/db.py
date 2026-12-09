@@ -591,6 +591,35 @@ class Database:
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
             return _row_to_job(row) if row is not None else None
 
+    def fail_interrupted_jobs(self, reason: str = "Interrupted by service restart") -> int:
+        """Mark stale RUNNING jobs as FAILED on startup so UI/DB history stays consistent."""
+        now = _utc_now()
+        fallback_summary = _to_json({"error": reason})
+        with self.connection() as conn:
+            rows = conn.execute(
+                "SELECT id FROM jobs WHERE status = ?",
+                (JobStatus.RUNNING.value,),
+            ).fetchall()
+            if not rows:
+                return 0
+            for row in rows:
+                jid = int(row["id"])
+                conn.execute(
+                    """
+                    UPDATE jobs
+                    SET status = ?,
+                        summary_json = COALESCE(summary_json, ?),
+                        finished_at = ?
+                    WHERE id = ?
+                    """,
+                    (JobStatus.FAILED.value, fallback_summary, now, jid),
+                )
+                conn.execute(
+                    "INSERT INTO job_logs (job_id, level, message, created_at) VALUES (?, ?, ?, ?)",
+                    (jid, "WARNING", reason, now),
+                )
+            return len(rows)
+
     def append_job_log(self, job_id: int, level: str, message: str) -> JobLogRecord:
         now = _utc_now()
         with self.connection() as conn:

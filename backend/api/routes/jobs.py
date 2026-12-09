@@ -23,6 +23,7 @@ class ScanJobRequest(BaseModel):
 
     categories: list[MediaCategory] | None = None
     run_probe: bool = True
+    auto_sync: bool = False
 
 
 class SyncJobRequest(BaseModel):
@@ -31,6 +32,7 @@ class SyncJobRequest(BaseModel):
     categories: list[MediaCategory] | None = None
     item_ids: list[int] | None = None
     dry_run: bool = False
+    only_unsynced: bool = False
     cleanup_orphans: bool | None = None
     refresh_jellyfin: bool = True
     force_artwork: bool = False
@@ -86,6 +88,7 @@ async def trigger_scan_job(
         summary = await state.orchestrator.scan(
             categories=req.categories,
             run_probe=req.run_probe,
+            auto_sync=req.auto_sync,
             log_cb=log_cb,
         )
         return summary.model_dump(mode="json")
@@ -110,6 +113,7 @@ async def trigger_sync_job(
             item_ids=req.item_ids,
             categories=req.categories,
             dry_run=req.dry_run,
+            only_unsynced=req.only_unsynced,
             cleanup_orphans_flag=req.cleanup_orphans,
             refresh_jellyfin=req.refresh_jellyfin,
             force_artwork=req.force_artwork,

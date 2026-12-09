@@ -27,6 +27,16 @@ def _extract_zh_alias(artist_obj: dict[str, Any]) -> str | None:
     return None
 
 
+def is_valid_netease_payload(data: Any) -> bool:
+    """Return True if a NetEase API JSON response is a non-abroad dict."""
+    return isinstance(data, dict) and not data.get("abroad")
+
+
+def is_valid_netease_result(data: Any) -> bool:
+    """Return True if a NetEase search JSON response has a dict `result` (not abroad hex)."""
+    return is_valid_netease_payload(data) and isinstance(data.get("result"), dict)
+
+
 class NetEaseProvider:
     """Async adapter for NetEase Cloud Music album metadata, durations, and covers."""
 
@@ -48,15 +58,20 @@ class NetEaseProvider:
                 headers=_NETEASE_HEADERS,
                 cache_key=f"netease:album_search:{term.lower()}",
                 bypass_cache=query.bypass_cache,
+                cache_validator=is_valid_netease_result,
             )
         except Exception:
             return []
 
-        albums = ((data or {}).get("result") or {}).get("albums") or []
+        if not is_valid_netease_result(data):
+            return []
+        albums = data["result"].get("albums") or []
         out: list[MetadataCandidate] = []
         local_cnt = query.track_count or len(query.track_durations)
 
         for idx, alb in enumerate(albums):
+            if not isinstance(alb, dict):
+                continue
             aid = alb.get("id")
             if not aid:
                 continue
@@ -124,10 +139,11 @@ class NetEaseProvider:
                 headers=_NETEASE_HEADERS,
                 cache_key=f"netease:album:{album_id}",
                 bypass_cache=bypass_cache,
+                cache_validator=is_valid_netease_payload,
             )
         except Exception:
             return None
-        if not isinstance(data, dict):
+        if not is_valid_netease_payload(data):
             return None
         alb = data.get("album")
         return alb if isinstance(alb, dict) else None

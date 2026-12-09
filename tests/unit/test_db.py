@@ -191,3 +191,24 @@ def test_overrides_aliases_cache_jobs_manifest_and_settings_crud(tmp_path: Path)
     settings = db.get_all_settings()
     assert settings["proxy_url"] == "http://127.0.0.1:20171"
     assert settings["jellyfin.api_key"] == "jf-secret"
+
+
+def test_fail_interrupted_jobs_marks_running_jobs_failed(tmp_path: Path) -> None:
+    db = Database(tmp_path / "app.db")
+    db.initialize()
+
+    j_running = db.create_job("webhook_scan")
+    j_done = db.create_job("scan")
+    assert j_running.id is not None and j_done.id is not None
+    db.finish_job(j_done.id, JobStatus.COMPLETED, {"ok": True})
+
+    updated = db.fail_interrupted_jobs()
+    assert updated == 1
+
+    got_running = db.get_job(j_running.id)
+    got_done = db.get_job(j_done.id)
+    assert got_running is not None and got_running.status == JobStatus.FAILED
+    assert got_running.finished_at is not None
+    logs = db.list_job_logs(j_running.id)
+    assert any(entry.level == "WARNING" for entry in logs)
+    assert got_done is not None and got_done.status == JobStatus.COMPLETED

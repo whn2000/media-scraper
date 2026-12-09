@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
+import uuid
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -83,25 +85,43 @@ async def _resolve_music_cover(
     max_bytes = config.music.max_cover_bytes
 
     if custom_poster_path and custom_poster_path.is_file():
-        if validate_and_resize_cover(custom_poster_path, dst_jpg, max_px=max_px, max_bytes=max_bytes):
+        if await asyncio.to_thread(
+            validate_and_resize_cover,
+            custom_poster_path,
+            dst_jpg,
+            max_px=max_px,
+            max_bytes=max_bytes,
+        ):
             return ("custom", dst_jpg)
 
     if unit.poster_src and unit.poster_src.is_file():
-        if validate_and_resize_cover(unit.poster_src, dst_jpg, max_px=max_px, max_bytes=max_bytes):
+        if await asyncio.to_thread(
+            validate_and_resize_cover,
+            unit.poster_src,
+            dst_jpg,
+            max_px=max_px,
+            max_bytes=max_bytes,
+        ):
             return ("local", dst_jpg)
 
-    if extract_embedded_flac_cover(planned.target_dir, dst_jpg, max_px=max_px):
+    if await asyncio.to_thread(extract_embedded_flac_cover, planned.target_dir, dst_jpg, max_px=max_px):
         return ("embedded", dst_jpg)
 
     if online_poster_url:
         try:
-            raw = await http_client.get_bytes("artwork", online_poster_url)
+            raw = await http_client.get_bytes("artwork", online_poster_url, timeout=8.0, max_attempts=2)
             if 100 <= len(raw) <= max_bytes:
                 cache_dir.mkdir(parents=True, exist_ok=True)
-                tmp_dl = cache_dir / f".dl_{os.getpid()}.img"
+                tmp_dl = cache_dir / f".dl_{os.getpid()}_{uuid.uuid4().hex[:10]}.img"
                 try:
                     tmp_dl.write_bytes(raw)
-                    if validate_and_resize_cover(tmp_dl, dst_jpg, max_px=max_px, max_bytes=max_bytes):
+                    if await asyncio.to_thread(
+                        validate_and_resize_cover,
+                        tmp_dl,
+                        dst_jpg,
+                        max_px=max_px,
+                        max_bytes=max_bytes,
+                    ):
                         return ("online", dst_jpg)
                 finally:
                     if tmp_dl.exists():
@@ -145,7 +165,16 @@ async def sync_music_enrichment(
     music_meta = dict(unit.music_meta or {})
     src = detail or selected
 
-    cover_action, cover_path = await _resolve_music_cover(
+    zh_hint = (selected.artist_zh_hint if selected else None) or ""
+    split_aa = bool(music_meta.get("split_album_artist"))
+    raw_artist = (
+        (nfo_data.artists[0] if nfo_data.artists else "")
+        or (src.artists[0] if src and src.artists else "")
+        or str(music_meta.get("artist_name") or "")
+    )
+    allow_online_artist = config.music.resolve_artist_mbid and not dry_run
+    mb_artist_id_hint = src.mb_artist_id if src else None
+    cover_coro = _resolve_music_cover(
         unit,
         planned,
         custom_poster_path=custom_poster_path,
@@ -156,19 +185,8 @@ async def sync_music_enrichment(
         force_artwork=force_artwork,
         dry_run=dry_run,
     )
-    outcome.cover_action = cover_action
-    outcome.cover_path = cover_path
-
-    zh_hint = (selected.artist_zh_hint if selected else None) or ""
-    split_aa = bool(music_meta.get("split_album_artist"))
-    raw_artist = (
-        (nfo_data.artists[0] if nfo_data.artists else "")
-        or (src.artists[0] if src and src.artists else "")
-        or str(music_meta.get("artist_name") or "")
-    )
-    allow_online_artist = config.music.resolve_artist_mbid and not dry_run
-    mb_artist_id_hint = src.mb_artist_id if src else None
     if split_aa and not (nfo_data.artists or (src and src.artists)):
+        cover_action, cover_path = await cover_coro
         resolved_aa = ResolvedMusicArtist(
             canonical_key="various artists",
             canonical_name="Various Artists",
@@ -176,16 +194,21 @@ async def sync_music_enrichment(
             sort_name="Various Artists",
         )
     else:
-        resolved_aa = await resolve_music_artist(
-            raw_artist,
-            db=db,
-            http_client=http_client,
-            user_aliases=user_aliases,
-            mb_artist_id_hint=mb_artist_id_hint,
-            zh_hint=zh_hint,
-            bilingual=config.music.bilingual_artists,
-            allow_online=allow_online_artist,
+        (cover_action, cover_path), resolved_aa = await asyncio.gather(
+            cover_coro,
+            resolve_music_artist(
+                raw_artist,
+                db=db,
+                http_client=http_client,
+                user_aliases=user_aliases,
+                mb_artist_id_hint=mb_artist_id_hint,
+                zh_hint=zh_hint,
+                bilingual=config.music.bilingual_artists,
+                allow_online=allow_online_artist,
+            ),
         )
+    outcome.cover_action = cover_action
+    outcome.cover_path = cover_path
 
     aa_display = resolved_aa.display_name
     aa_sort = resolved_aa.sort_name
@@ -204,19 +227,6 @@ async def sync_music_enrichment(
     mb_album_id = src.mb_album_id if src else None
     mb_release_group_id = src.mb_release_group_id if src else None
     mb_artist_id = resolved_aa.mb_artist_id or mb_artist_id_hint
-
-    if config.music.fetch_artist_art and not split_aa and resolved_aa.canonical_key != "various artists":
-        a_act, a_path = await fetch_artist_portrait(
-            resolved_aa,
-            planned.target_dir / "artist.jpg",
-            db=db,
-            http_client=http_client,
-            cache_dir=cache_dir.parent / "artist_cache",
-            max_px=config.music.artist_art_max_px,
-            dry_run=dry_run,
-        )
-        outcome.artist_art_action = a_act
-        outcome.artist_art_path = a_path
 
     tracks_meta = list(music_meta.get("tracks") or [])
     track_lookup: dict[str, dict] = {}
@@ -245,129 +255,171 @@ async def sync_music_enrichment(
     } - {""}
     track_artist_cache: dict[str, ResolvedMusicArtist] = {}
 
-    for link_spec in planned.links:
-        tpath = link_spec.target_path
-        tmeta = track_lookup.get(tpath.name, {})
-        raw_t_artist = str(tmeta.get("artist") or raw_artist)
-        raw_parts = split_multi_artists(raw_t_artist) if config.music.split_multi_artists else [raw_t_artist]
-
-        trk_displays: list[str] = []
-        trk_sorts: list[str] = []
-        trk_mbids: list[str] = []
-        for part in raw_parts:
-            pkey = normalize_artist_key(part)
-            if pkey and pkey in aa_alias_keys and resolved_aa.canonical_key != "various artists":
-                resolved_part = resolved_aa
-            else:
-                if pkey not in track_artist_cache:
-                    t_zh = zh_hint if pkey == normalize_artist_key(raw_artist) else ""
-                    track_artist_cache[pkey] = await resolve_music_artist(
-                        part,
-                        db=db,
-                        http_client=http_client,
-                        user_aliases=user_aliases,
-                        zh_hint=t_zh,
-                        bilingual=config.music.bilingual_artists,
-                        allow_online=allow_online_artist,
-                    )
-                resolved_part = track_artist_cache[pkey]
-            if resolved_part.display_name and resolved_part.display_name not in trk_displays:
-                trk_displays.append(resolved_part.display_name)
-            if resolved_part.sort_name and resolved_part.sort_name not in trk_sorts:
-                trk_sorts.append(resolved_part.sort_name)
-            if resolved_part.mb_artist_id and resolved_part.mb_artist_id not in trk_mbids:
-                trk_mbids.append(resolved_part.mb_artist_id)
-
-        if not trk_displays and aa_display:
-            trk_displays = [aa_display]
-            trk_sorts = [aa_sort]
-
-        if config.music.write_tags and (not dry_run or tpath.is_file()):
-            ext = tpath.suffix.lower()
-            if ext == ".flac":
-                vorbis: dict[str, list[str]] = {
-                    "ALBUM": [album_title] if album_title else [],
-                    "ALBUMARTIST": [aa_display] if aa_display else [],
-                    "ALBUMARTISTSORT": [aa_sort] if aa_sort else [],
-                    "ARTIST": trk_displays,
-                    "ARTISTS": trk_displays,
-                    "ARTISTSORT": trk_sorts,
-                    "DATE": [date_str] if date_str else [],
-                    "GENRE": mapped_genres,
-                    "CATALOGNUMBER": [catalog_number] if catalog_number else [],
-                    "LABEL": [label] if label else [],
-                    "RELEASETYPE": [release_type] if release_type else [],
-                    "COMPILATION": ["1" if split_aa else "0"],
-                    "MUSICBRAINZ_ALBUMID": [mb_album_id] if mb_album_id else [],
-                    "MUSICBRAINZ_RELEASEGROUPID": [mb_release_group_id] if mb_release_group_id else [],
-                    "MUSICBRAINZ_ALBUMARTISTID": [mb_artist_id] if mb_artist_id else [],
-                    "MUSICBRAINZ_ARTISTID": trk_mbids,
-                }
-                status = save_flac_inplace_checked(
-                    tpath,
-                    vorbis,
-                    [target_root],
-                    allow_rewrite=allow_rewrite,
-                    dry_run=dry_run,
-                    require_reflink=config.music.require_reflink,
-                )
-                if status in ("updated_inplace", "would_update_inplace"):
-                    outcome.tags_updated += 1
-                elif status in ("rewritten_padded", "would_rewrite_padded"):
-                    outcome.tags_updated += 1
-                    outcome.tags_rewritten += 1
-                    dirty_used = True
-                elif status == "skipped_low_padding":
-                    outcome.tags_skipped_low_padding += 1
-            elif ext in {".mp3", ".m4a", ".mp4"}:
-                changed = save_mp3_or_m4a_tags(
-                    tpath,
-                    allowed_roots=[target_root],
-                    album=album_title or None,
-                    album_artist=aa_display or None,
-                    album_artist_sort=aa_sort or None,
-                    artist=trk_displays[0] if trk_displays else None,
-                    artist_sort=trk_sorts[0] if trk_sorts else None,
-                    artists_multi=trk_displays or None,
-                    date=date_str or None,
-                    genre=genre_str,
-                    catalog_number=catalog_number,
-                    label=label,
-                    compilation=split_aa,
-                    release_type=release_type,
-                    mb_album_id=mb_album_id,
-                    mb_release_group_id=mb_release_group_id,
-                    mb_artist_id=mb_artist_id,
-                    mb_track_artist_id=trk_mbids[0] if trk_mbids else None,
-                    dry_run=dry_run,
-                    require_reflink=config.music.require_reflink,
-                )
-                if changed:
-                    outcome.tags_updated += 1
-
-        if config.music.fetch_lyrics and not dry_run:
-            lrc_path = tpath.with_suffix(".lrc")
-            if lrc_path.is_file() and lrc_path.stat().st_size > 10:
-                outcome.lyric_paths.append(lrc_path)
-                continue
-            track_title = str(tmeta.get("title") or _TRACK_PREFIX_RE.sub("", tpath.stem)).strip()
-            if not track_title or is_instrumental_track(track_title):
-                continue
-            lyric_artist = strip_bilingual_parens(raw_t_artist) or clean_artist
-            track_dur = tmeta.get("duration_sec")
-            lrc_text, _, _ = await fetch_track_lyrics(
-                http_client,
-                lyric_artist,
-                track_title,
-                album_title,
-                float(track_dur) if isinstance(track_dur, (int, float)) else None,
+    async def _run_portrait() -> None:
+        if config.music.fetch_artist_art and not split_aa and resolved_aa.canonical_key != "various artists":
+            a_act, a_path = await fetch_artist_portrait(
+                resolved_aa,
+                planned.target_dir / "artist.jpg",
+                db=db,
+                http_client=http_client,
+                cache_dir=cache_dir.parent / "artist_cache",
+                max_px=config.music.artist_art_max_px,
+                dry_run=dry_run,
             )
-            if lrc_text and lrc_text.strip():
-                tmp_lrc = lrc_path.with_name(f".{lrc_path.stem}.tmp.lrc")
-                tmp_lrc.write_text(lrc_text, encoding="utf-8")
-                os.replace(tmp_lrc, lrc_path)
-                outcome.lyrics_written += 1
-                outcome.lyric_paths.append(lrc_path)
+            outcome.artist_art_action = a_act
+            outcome.artist_art_path = a_path
+
+    async def _run_tags_and_lyrics() -> None:
+        nonlocal dirty_used
+        pending_lyrics: list[tuple[Path, str, str, float | None]] = []
+
+        for link_spec in planned.links:
+            tpath = link_spec.target_path
+            tmeta = track_lookup.get(tpath.name, {})
+            raw_t_artist = str(tmeta.get("artist") or raw_artist)
+            raw_parts = (
+                split_multi_artists(raw_t_artist) if config.music.split_multi_artists else [raw_t_artist]
+            )
+
+            trk_displays: list[str] = []
+            trk_sorts: list[str] = []
+            trk_mbids: list[str] = []
+            for part in raw_parts:
+                pkey = normalize_artist_key(part)
+                if pkey and pkey in aa_alias_keys and resolved_aa.canonical_key != "various artists":
+                    resolved_part = resolved_aa
+                else:
+                    if pkey not in track_artist_cache:
+                        t_zh = zh_hint if pkey == normalize_artist_key(raw_artist) else ""
+                        track_artist_cache[pkey] = await resolve_music_artist(
+                            part,
+                            db=db,
+                            http_client=http_client,
+                            user_aliases=user_aliases,
+                            zh_hint=t_zh,
+                            bilingual=config.music.bilingual_artists,
+                            allow_online=allow_online_artist,
+                        )
+                    resolved_part = track_artist_cache[pkey]
+                if resolved_part.display_name and resolved_part.display_name not in trk_displays:
+                    trk_displays.append(resolved_part.display_name)
+                if resolved_part.sort_name and resolved_part.sort_name not in trk_sorts:
+                    trk_sorts.append(resolved_part.sort_name)
+                if resolved_part.mb_artist_id and resolved_part.mb_artist_id not in trk_mbids:
+                    trk_mbids.append(resolved_part.mb_artist_id)
+
+            if not trk_displays and aa_display:
+                trk_displays = [aa_display]
+                trk_sorts = [aa_sort]
+
+            if config.music.write_tags and (not dry_run or tpath.is_file()):
+                ext = tpath.suffix.lower()
+                if ext == ".flac":
+                    vorbis: dict[str, list[str]] = {
+                        "ALBUM": [album_title] if album_title else [],
+                        "ALBUMARTIST": [aa_display] if aa_display else [],
+                        "ALBUMARTISTSORT": [aa_sort] if aa_sort else [],
+                        "ARTIST": trk_displays,
+                        "ARTISTS": trk_displays,
+                        "ARTISTSORT": trk_sorts,
+                        "DATE": [date_str] if date_str else [],
+                        "GENRE": mapped_genres,
+                        "CATALOGNUMBER": [catalog_number] if catalog_number else [],
+                        "LABEL": [label] if label else [],
+                        "RELEASETYPE": [release_type] if release_type else [],
+                        "COMPILATION": ["1" if split_aa else "0"],
+                        "MUSICBRAINZ_ALBUMID": [mb_album_id] if mb_album_id else [],
+                        "MUSICBRAINZ_RELEASEGROUPID": ([mb_release_group_id] if mb_release_group_id else []),
+                        "MUSICBRAINZ_ALBUMARTISTID": [mb_artist_id] if mb_artist_id else [],
+                        "MUSICBRAINZ_ARTISTID": trk_mbids,
+                    }
+                    status = await asyncio.to_thread(
+                        save_flac_inplace_checked,
+                        tpath,
+                        vorbis,
+                        [target_root],
+                        allow_rewrite=allow_rewrite,
+                        dry_run=dry_run,
+                        require_reflink=config.music.require_reflink,
+                    )
+                    if status in ("updated_inplace", "would_update_inplace"):
+                        outcome.tags_updated += 1
+                    elif status in ("rewritten_padded", "would_rewrite_padded"):
+                        outcome.tags_updated += 1
+                        outcome.tags_rewritten += 1
+                        dirty_used = True
+                    elif status == "skipped_low_padding":
+                        outcome.tags_skipped_low_padding += 1
+                elif ext in {".mp3", ".m4a", ".mp4"}:
+                    changed = await asyncio.to_thread(
+                        save_mp3_or_m4a_tags,
+                        tpath,
+                        allowed_roots=[target_root],
+                        album=album_title or None,
+                        album_artist=aa_display or None,
+                        album_artist_sort=aa_sort or None,
+                        artist=trk_displays[0] if trk_displays else None,
+                        artist_sort=trk_sorts[0] if trk_sorts else None,
+                        artists_multi=trk_displays or None,
+                        date=date_str or None,
+                        genre=genre_str,
+                        catalog_number=catalog_number,
+                        label=label,
+                        compilation=split_aa,
+                        release_type=release_type,
+                        mb_album_id=mb_album_id,
+                        mb_release_group_id=mb_release_group_id,
+                        mb_artist_id=mb_artist_id,
+                        mb_track_artist_id=trk_mbids[0] if trk_mbids else None,
+                        dry_run=dry_run,
+                        require_reflink=config.music.require_reflink,
+                    )
+                    if changed:
+                        outcome.tags_updated += 1
+
+            if config.music.fetch_lyrics and not dry_run:
+                lrc_path = tpath.with_suffix(".lrc")
+                if lrc_path.is_file() and lrc_path.stat().st_size > 10:
+                    outcome.lyric_paths.append(lrc_path)
+                    continue
+                track_title = str(tmeta.get("title") or _TRACK_PREFIX_RE.sub("", tpath.stem)).strip()
+                if not track_title or is_instrumental_track(track_title):
+                    continue
+                lyric_artist = strip_bilingual_parens(raw_t_artist) or clean_artist
+                track_dur = tmeta.get("duration_sec")
+                dur_val = float(track_dur) if isinstance(track_dur, (int, float)) else None
+                pending_lyrics.append((lrc_path, lyric_artist, track_title, dur_val))
+
+        if pending_lyrics:
+            track_sem = asyncio.Semaphore(4)
+
+            async def _fetch_one_lyric(
+                lrc_path: Path, lyric_artist: str, track_title: str, dur: float | None
+            ) -> tuple[Path, bool] | None:
+                async with track_sem:
+                    lrc_text, _, _ = await fetch_track_lyrics(
+                        http_client,
+                        lyric_artist,
+                        track_title,
+                        album_title,
+                        dur,
+                    )
+                if lrc_text and lrc_text.strip():
+                    tmp_lrc = lrc_path.with_name(f".{lrc_path.stem}.tmp.{uuid.uuid4().hex[:8]}.lrc")
+                    tmp_lrc.write_text(lrc_text, encoding="utf-8")
+                    os.replace(tmp_lrc, lrc_path)
+                    return (lrc_path, True)
+                return None
+
+            results = await asyncio.gather(*(_fetch_one_lyric(*job) for job in pending_lyrics))
+            for item_res in results:
+                if item_res is not None:
+                    lrc_p, written = item_res
+                    if written:
+                        outcome.lyrics_written += 1
+                    outcome.lyric_paths.append(lrc_p)
+
+    await asyncio.gather(_run_portrait(), _run_tags_and_lyrics())
 
     if dirty_used:
         outcome.dirty_bytes_used = unit_bytes

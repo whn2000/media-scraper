@@ -243,3 +243,61 @@ async def test_music_scoring_and_aggregator_routing(tmp_path) -> None:
             assert ranked
             assert ranked[0].provider == "netease"
             assert ranked[0].score >= 0.70
+
+
+@pytest.mark.asyncio
+async def test_netease_abroad_encrypted_result_does_not_crash_or_cache(tmp_path) -> None:
+    from backend.providers.lyrics import fetch_track_lyrics
+    from backend.providers.netease import NetEaseProvider
+
+    cfg = AppConfig(data_dir=tmp_path / "data")
+    db = Database(cfg.db_path)
+    db.initialize()
+
+    with respx.mock(assert_all_called=True) as mock_http:
+        mock_http.get("https://music.163.com/api/search/get/web").mock(
+            return_value=httpx.Response(200, json={"result": "35b17489deadbeef", "code": 200, "abroad": True})
+        )
+        mock_http.get("https://lrclib.net/api/get").mock(return_value=httpx.Response(404))
+        mock_http.get("https://lrclib.net/api/search").mock(return_value=httpx.Response(200, json=[]))
+
+        async with ProviderHttpClient(db=db, min_intervals={"netease": 0.0, "lrclib": 0.0}) as client:
+            ne = NetEaseProvider(client)
+            q = SearchQuery(
+                category=MediaCategory.MUSIC,
+                query="星尘 九光年宇宙",
+                title="九光年宇宙",
+                artists=["星尘"],
+                track_durations=[210.0],
+                track_count=1,
+            )
+            assert await ne.search(q) == []
+            assert db.get_cache("netease:album_search:星尘 九光年宇宙") is None
+
+            lrc, is_bi, src = await fetch_track_lyrics(client, "星尘", "九光年宇宙", "九光年宇宙", 210.0)
+            assert (lrc, is_bi, src) == ("", False, "")
+            assert db.get_cache("netease:song_search:星尘 九光年宇宙") is None
+
+
+@pytest.mark.asyncio
+async def test_lrclib_get_404_is_negative_cached(tmp_path) -> None:
+    from backend.providers.lyrics import fetch_track_lyrics
+
+    cfg = AppConfig(data_dir=tmp_path / "data")
+    db = Database(cfg.db_path)
+    db.initialize()
+
+    with respx.mock(assert_all_called=True) as mock_http:
+        mock_http.get("https://music.163.com/api/search/get/web").mock(
+            return_value=httpx.Response(200, json={"result": {"songs": []}})
+        )
+        lrc_get = mock_http.get("https://lrclib.net/api/get").mock(return_value=httpx.Response(404))
+        lrc_search = mock_http.get("https://lrclib.net/api/search").mock(
+            return_value=httpx.Response(200, json=[])
+        )
+
+        async with ProviderHttpClient(db=db, min_intervals={"netease": 0.0, "lrclib": 0.0}) as client:
+            assert await fetch_track_lyrics(client, "ArtistX", "SongY", "AlbumZ", 180.0) == ("", False, "")
+            assert await fetch_track_lyrics(client, "ArtistX", "SongY", "AlbumZ", 180.0) == ("", False, "")
+            assert lrc_get.call_count == 1
+            assert lrc_search.call_count == 1

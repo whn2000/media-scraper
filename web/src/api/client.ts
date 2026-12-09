@@ -314,11 +314,14 @@ export const api = {
 
   listJobs: (limit = 20) => requestJson<JobRecord[]>(`/api/jobs?limit=${limit}`),
 
-  triggerScan: (categories?: MediaCategory[]) =>
+  triggerScan: (categories?: MediaCategory[], autoSync = true) =>
     requestJson<JobRecord>('/api/jobs/scan', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ categories: categories?.length ? categories : null }),
+      body: JSON.stringify({
+        categories: categories?.length ? categories : null,
+        auto_sync: autoSync,
+      }),
     }),
 
   triggerSync: (payload: { dry_run: boolean; categories?: MediaCategory[] }) =>

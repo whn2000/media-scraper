@@ -63,6 +63,7 @@ music:
   max_cover_bytes: 18000000
   max_cover_px: 1600
   artist_art_max_px: 1000
+  sync_concurrency: 5
 
 llm:
   enabled: false

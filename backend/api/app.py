@@ -81,6 +81,7 @@ def create_app(
     async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         st: AppState = app.state.ms_state
         st.db.initialize()
+        st.db.fail_interrupted_jobs()
         await st.scheduler.start()
         try:
             yield
@@ -90,7 +91,7 @@ def create_app(
             for client in st.extra_clients_to_close:
                 await client.aclose()
 
-    app = FastAPI(title="media-scraper", version="1.1.0", lifespan=_lifespan)
+    app = FastAPI(title="media-scraper", version="1.2.0", lifespan=_lifespan)
     app.state.ms_state = app_state
 
     app.add_middleware(SecurityHeadersMiddleware)

@@ -67,6 +67,7 @@ class MusicConfig(BaseModel):
     resolve_artist_mbid: bool = True
     split_multi_artists: bool = True
     artist_art_max_px: int = 1000
+    sync_concurrency: int = Field(default=5, ge=1, le=16)
 
 
 class LLMConfig(BaseModel):
@@ -218,6 +219,7 @@ def _env_overrides(env: Mapping[str, str]) -> dict[str, Any]:
         "MS_CACHE_TTL_DAYS": "providers.cache_ttl_days",
         "MS_SCAN_INTERVAL_MINUTES": "scan_interval_minutes",
         "MS_CONCERT_DURATION_MIN_SEC": "thresholds.concert_duration_min_sec",
+        "MS_MUSIC_SYNC_CONCURRENCY": "music.sync_concurrency",
     }
     bool_mappings = {
         "MS_JELLYFIN_REFRESH_AFTER_SYNC": "jellyfin.refresh_after_sync",

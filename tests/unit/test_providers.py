@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from pathlib import Path
 
+import httpcore
 import httpx
 import pytest
 import respx
 
 from backend.core import Database, MediaCategory
 from backend.providers.base import SearchQuery
-from backend.providers.http_client import DEFAULT_MIN_INTERVALS, ProviderHttpClient
+from backend.providers.http_client import (
+    DEFAULT_MIN_INTERVALS,
+    ProviderCircuitOpenError,
+    ProviderHttpClient,
+)
 from backend.providers.imvdb import IMVDbProvider
 from backend.providers.itunes import ITunesProvider
 from backend.providers.local_art import extract_local_artwork
@@ -273,3 +280,205 @@ async def test_musicbrainz_vgmdb_imvdb_and_local_art(test_db: Database, tmp_path
     art = extract_local_artwork(unit)
     assert art["poster_src"] == poster
     assert art["fanart_src"] is None
+
+
+@pytest.mark.asyncio
+async def test_http_proxy_tunnel_start_tls_failure_does_not_leak_pool_slots() -> None:
+    class _FailingTlsStream(httpcore.AsyncNetworkStream):
+        def __init__(self, backend: _FakeProxyBackend) -> None:
+            self._backend = backend
+            self._sent_connect_ok = False
+
+        async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            if not self._sent_connect_ok:
+                self._sent_connect_ok = True
+                return b"HTTP/1.1 200 Connection Established\r\n\r\n"
+            return b""
+
+        async def write(self, buffer: bytes, timeout: float | None = None) -> None:
+            return None
+
+        async def aclose(self) -> None:
+            self._backend.closed_count += 1
+
+        async def start_tls(
+            self,
+            ssl_context: object,
+            server_hostname: str | None = None,
+            timeout: float | None = None,
+        ) -> httpcore.AsyncNetworkStream:
+            raise httpcore.ConnectTimeout("simulated TLS handshake timeout")
+
+        def get_extra_info(self, info: str) -> object:
+            return False if info == "is_readable" else None
+
+    class _FakeProxyBackend(httpcore.AsyncNetworkBackend):
+        def __init__(self) -> None:
+            self.closed_count = 0
+
+        async def connect_tcp(
+            self,
+            host: str,
+            port: int,
+            timeout: float | None = None,
+            local_address: str | None = None,
+            socket_options: object = None,
+        ) -> httpcore.AsyncNetworkStream:
+            return _FailingTlsStream(self)
+
+    backend = _FakeProxyBackend()
+    async with ProviderHttpClient(
+        proxy_url="http://127.0.0.1:20171",
+        timeout=0.5,
+        min_intervals={"vgmdb": 0.0},
+    ) as client:
+        proxy_pools = [
+            t._pool
+            for t in [client._client._transport, *client._client._mounts.values()]
+            if isinstance(getattr(t, "_pool", None), httpcore.AsyncHTTPProxy)
+        ]
+        assert proxy_pools
+        pool = proxy_pools[0]
+        pool._max_connections = 2
+        pool._network_backend = backend
+
+        for _ in range(5):
+            with pytest.raises(httpx.ConnectTimeout):
+                await client._client.get("https://vgmdb.info/search/albums/test", timeout=httpx.Timeout(0.2))
+
+        assert backend.closed_count == 5
+        assert len(pool._connections) == 0
+
+
+@pytest.mark.asyncio
+async def test_http_client_recycles_client_on_pool_timeout(
+    test_db: Database, caplog: pytest.LogCaptureFixture
+) -> None:
+    async with ProviderHttpClient(db=test_db, min_intervals={"itunes": 0.0}) as client:
+        orig_client = client._client
+        with caplog.at_level(logging.WARNING), respx.mock(assert_all_called=True) as mock_http:
+            route = mock_http.get("https://example.test/recover").mock(
+                side_effect=[
+                    httpx.PoolTimeout("pool exhausted"),
+                    httpx.Response(200, json={"recovered": True}),
+                ]
+            )
+            data = await client.get_json("itunes", "https://example.test/recover")
+            assert route.call_count == 2
+            assert data == {"recovered": True}
+            assert client._client is not orig_client
+            assert orig_client.is_closed
+            assert "PoolTimeout" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_http_client_provider_circuit_breaker_opens_and_recovers(test_db: Database) -> None:
+    async with ProviderHttpClient(
+        db=test_db,
+        min_intervals={"vgmdb": 0.0, "itunes": 0.0},
+        circuit_failure_threshold=2,
+        circuit_cooldown_sec=0.05,
+    ) as client:
+        with respx.mock() as mock_http:
+            vgmdb_404 = mock_http.get("https://vgmdb.info/notfound").mock(return_value=httpx.Response(404))
+            vgmdb_timeout = mock_http.get("https://vgmdb.info/timeout").mock(
+                side_effect=httpx.ReadTimeout("timeout")
+            )
+            itunes_ok = mock_http.get("https://itunes.apple.com/ok").mock(
+                return_value=httpx.Response(200, json={"ok": 1})
+            )
+
+            for _ in range(3):
+                with pytest.raises(httpx.HTTPStatusError):
+                    await client.get_json("vgmdb", "https://vgmdb.info/notfound")
+            assert vgmdb_404.call_count == 3  # 404 must not trip breaker
+
+            for _ in range(2):
+                with pytest.raises(httpx.ReadTimeout):
+                    await client.get_json("vgmdb", "https://vgmdb.info/timeout")
+            assert vgmdb_timeout.call_count == 6
+
+            with pytest.raises(ProviderCircuitOpenError) as exc_info:
+                await client.get_json("vgmdb", "https://vgmdb.info/timeout")
+            assert isinstance(exc_info.value, httpx.TransportError)
+            assert vgmdb_timeout.call_count == 6  # Skipped HTTP while open
+
+            assert await client.get_json("itunes", "https://itunes.apple.com/ok") == {"ok": 1}
+            assert itunes_ok.call_count == 1
+
+            await asyncio.sleep(0.06)
+            vgmdb_timeout.mock(return_value=httpx.Response(200, json={"recovered": True}))
+            assert await client.get_json("vgmdb", "https://vgmdb.info/timeout") == {"recovered": True}
+
+
+@pytest.mark.asyncio
+async def test_http_client_bypasses_proxy_for_direct_providers_and_hosts(test_db: Database) -> None:
+    async with ProviderHttpClient(
+        db=test_db,
+        proxy_url="http://127.0.0.1:20171",
+        min_intervals={"netease": 0.0, "artwork": 0.0, "itunes": 0.0},
+    ) as client:
+        assert getattr(client, "_direct_client", None) is not None
+        direct_netease = client._select_client("netease", "https://music.163.com/api/search/get/web")
+        direct_art = client._select_client("artwork", "https://p2.music.126.net/a.jpg")
+        proxied_itunes = client._select_client("itunes", "https://itunes.apple.com/search")
+
+        assert direct_netease is client._direct_client
+        assert direct_art is client._direct_client
+        assert proxied_itunes is client._client
+        assert direct_netease is not client._client
+        assert getattr(direct_netease, "_trust_env", True) is False
+
+
+@pytest.mark.asyncio
+async def test_http_client_cache_validator_skips_and_refetches_invalid_payload(test_db: Database) -> None:
+    test_db.set_cache(
+        "ne:poison",
+        "netease",
+        "https://music.163.com/api/search/get/web",
+        {"result": "deadbeef", "code": 200, "abroad": True},
+        ttl_days=30,
+    )
+
+    def is_valid(d: object) -> bool:
+        return isinstance(d, dict) and not d.get("abroad") and isinstance(d.get("result"), dict)
+
+    async with ProviderHttpClient(db=test_db, min_intervals={"netease": 0.0}) as client:
+        with respx.mock(assert_all_called=True) as mock_http:
+            bad_route = mock_http.get("https://music.163.com/api/search/get/web").mock(
+                side_effect=[
+                    httpx.Response(200, json={"result": "hex", "code": 200, "abroad": True}),
+                    httpx.Response(200, json={"result": {"songs": []}, "code": 200}),
+                    httpx.Response(200, json={"result": {"songs": [{"id": 1}]}, "code": 200}),
+                ]
+            )
+            r1 = await client.get_json(
+                "netease",
+                "https://music.163.com/api/search/get/web",
+                cache_key="ne:bad",
+                cache_validator=is_valid,
+            )
+            assert r1.get("abroad") is True
+            assert test_db.get_cache("ne:bad") is None
+
+            r2 = await client.get_json(
+                "netease",
+                "https://music.163.com/api/search/get/web",
+                cache_key="ne:bad",
+                cache_validator=is_valid,
+            )
+            assert r2 == {"result": {"songs": []}, "code": 200}
+            cached = test_db.get_cache("ne:bad")
+            assert cached is not None and cached.response_json == {"result": {"songs": []}, "code": 200}
+
+            r3 = await client.get_json(
+                "netease",
+                "https://music.163.com/api/search/get/web",
+                cache_key="ne:poison",
+                cache_validator=is_valid,
+            )
+            assert r3 == {"result": {"songs": [{"id": 1}]}, "code": 200}
+            cached_poison = test_db.get_cache("ne:poison")
+            assert cached_poison is not None
+            assert cached_poison.response_json == {"result": {"songs": [{"id": 1}]}, "code": 200}
+            assert bad_route.call_count == 3

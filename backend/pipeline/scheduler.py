@@ -130,8 +130,13 @@ class PipelineScheduler:
 
         async def _runner(job_id: int, log_cb: LogCallback) -> dict[str, Any]:
             cats = [category] if category else None
-            scan_res = await self.orchestrator.scan(categories=cats, log_cb=log_cb)
-            sync_res = await self.orchestrator.sync(categories=cats, dry_run=False, log_cb=log_cb)
+            scan_res = await self.orchestrator.scan(categories=cats, auto_sync=True, log_cb=log_cb)
+            sync_res = await self.orchestrator.sync(
+                categories=cats,
+                dry_run=False,
+                only_unsynced=True,
+                log_cb=log_cb,
+            )
             return {"scan": scan_res.model_dump(), "sync": sync_res.model_dump(exclude={"plans"})}
 
         return await self.run_job("webhook_scan", _runner)

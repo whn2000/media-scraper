@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import re
 import shutil
 import urllib.parse
+import uuid
+import weakref
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +27,29 @@ from backend.providers.music_taxonomy import (
     normalize_music_artist,
     strip_bilingual_parens,
 )
-from backend.providers.netease import _NETEASE_HEADERS, _NETEASE_SEARCH_URL
+from backend.providers.netease import (
+    _NETEASE_HEADERS,
+    _NETEASE_SEARCH_URL,
+    is_valid_netease_result,
+)
+
+_LOOP_SCOPED_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+@asynccontextmanager
+async def _scoped_artist_lock(scope: str, key: str):
+    if not key:
+        yield
+        return
+    loop = asyncio.get_running_loop()
+    bucket = _LOOP_SCOPED_LOCKS.setdefault(loop, {})
+    lock_key = f"{scope}:{key}"
+    lock = bucket.setdefault(lock_key, asyncio.Lock())
+    async with lock:
+        yield
+
 
 _MB_ARTIST_SEARCH = "https://musicbrainz.org/ws/2/artist/"
 _MB_ARTIST_BASE = "https://musicbrainz.org/ws/2/artist"
@@ -131,120 +157,126 @@ async def resolve_music_artist(
             mapped_name = strip_bilingual_parens(hit_alias)
 
     lookup_key = normalize_artist_key(mapped_name)
-    curated = CURATED_MUSIC_ARTISTS.get(lookup_key)
-    if curated is not None:
-        canon_base, sort_base, is_cn_base, curated_zh = curated
-        eff_zh = curated_zh or zh_hint
-    else:
-        canon_base = mapped_name
-        sort_base = mapped_name
-        is_cn_base = _is_chinese_name(mapped_name)
-        eff_zh = zh_hint
+    async with _scoped_artist_lock("resolve", mb_artist_id_hint or lookup_key):
+        curated = CURATED_MUSIC_ARTISTS.get(lookup_key)
+        if curated is not None:
+            canon_base, sort_base, is_cn_base, curated_zh = curated
+            eff_zh = curated_zh or zh_hint
+        else:
+            canon_base = mapped_name
+            sort_base = mapped_name
+            is_cn_base = _is_chinese_name(mapped_name)
+            eff_zh = zh_hint
 
-    # 1. Database cache lookup (by MBID hint first, then alias/canonical match)
-    existing: MusicArtistRecord | None = None
-    if db is not None:
-        if mb_artist_id_hint:
-            existing = db.get_music_artist_by_mbid(mb_artist_id_hint)
-        if existing is None:
-            existing = db.find_music_artist_by_alias(mapped_name)
-        if existing is None and raw != mapped_name:
-            existing = db.find_music_artist_by_alias(raw)
-        if existing is not None:
-            # Update DB if new MBID hint or zh_hint arrived
-            needs_upd = bool(
-                (mb_artist_id_hint and not existing.mb_artist_id)
-                or (eff_zh and not existing.zh_name and not existing.is_chinese)
-                or (normalize_artist_key(raw) not in {normalize_artist_key(a) for a in existing.aliases_json})
-            )
-            if needs_upd:
-                existing = db.upsert_music_artist(
-                    existing.model_copy(
-                        update={
-                            "mb_artist_id": mb_artist_id_hint or existing.mb_artist_id,
-                            "zh_name": existing.zh_name or eff_zh,
-                            "aliases_json": list(dict.fromkeys([*existing.aliases_json, raw, mapped_name])),
-                        }
+        # 1. Database cache lookup (by MBID hint first, then alias/canonical match)
+        existing: MusicArtistRecord | None = None
+        if db is not None:
+            if mb_artist_id_hint:
+                existing = db.get_music_artist_by_mbid(mb_artist_id_hint)
+            if existing is None:
+                existing = db.find_music_artist_by_alias(mapped_name)
+            if existing is None and raw != mapped_name:
+                existing = db.find_music_artist_by_alias(raw)
+            if existing is not None:
+                # Update DB if new MBID hint or zh_hint arrived
+                needs_upd = bool(
+                    (mb_artist_id_hint and not existing.mb_artist_id)
+                    or (eff_zh and not existing.zh_name and not existing.is_chinese)
+                    or (
+                        normalize_artist_key(raw)
+                        not in {normalize_artist_key(a) for a in existing.aliases_json}
                     )
                 )
-            if existing.mb_artist_id or not allow_online or http_client is None:
-                return _record_to_resolved(existing, bilingual=bilingual, zh_hint=eff_zh)
-
-    # 2. Online MusicBrainz /ws/2/artist lookup when uncached / missing MBID
-    mb_id: str | None = mb_artist_id_hint or (existing.mb_artist_id if existing else None)
-    mb_aliases: list[str] = []
-    if curated is not None:
-        mb_aliases.extend([canon_base, raw, mapped_name])
-    else:
-        mb_aliases.extend([raw, mapped_name])
-
-    if allow_online and http_client is not None and not mb_id:
-        try:
-            q_name = strip_bilingual_parens(canon_base if curated is not None else mapped_name)
-            escaped_q = q_name.replace("\\", "\\\\").replace('"', '\\"')
-            data = await http_client.get_json(
-                "musicbrainz",
-                _MB_ARTIST_SEARCH,
-                params={"query": f'"{escaped_q}"', "fmt": "json", "limit": 5},
-                cache_key=f"mb:artist:q:{normalize_artist_key(q_name)}",
-            )
-            artists = (data or {}).get("artists") or []
-            matched_mb: dict[str, Any] | None = None
-            target_keys = {normalize_artist_key(q_name), lookup_key}
-            for cand in artists:
-                if not isinstance(cand, dict):
-                    continue
-                score = int(cand.get("score") or 0)
-                cname = str(cand.get("name") or "")
-                csort = str(cand.get("sort-name") or "")
-                calias = [
-                    str(a.get("name") or "") for a in (cand.get("aliases") or []) if isinstance(a, dict)
-                ]
-                cand_keys = {
-                    normalize_artist_key(cname),
-                    normalize_artist_key(csort),
-                    *(normalize_artist_key(x) for x in calias),
-                } - {""}
-                if score >= 90 and (target_keys & cand_keys):
-                    matched_mb = cand
-                    break
-            if matched_mb is None and artists and isinstance(artists[0], dict):
-                if int(artists[0].get("score") or 0) >= 95:
-                    matched_mb = artists[0]
-            if matched_mb is not None and matched_mb.get("id"):
-                mb_id = str(matched_mb["id"])
-                mb_zh, extracted_aliases = _extract_mb_zh_and_aliases(matched_mb)
-                if curated is None:
-                    canon_base = str(matched_mb.get("name") or canon_base).strip() or canon_base
-                    sort_base = str(matched_mb.get("sort-name") or sort_base).strip() or sort_base
-                    mb_country = str(matched_mb.get("country") or "").upper()
-                    if mb_country:
-                        is_cn_base = mb_country in {"CN", "TW", "HK", "MO", "SG"} and _is_chinese_name(
-                            canon_base
+                if needs_upd:
+                    existing = db.upsert_music_artist(
+                        existing.model_copy(
+                            update={
+                                "mb_artist_id": mb_artist_id_hint or existing.mb_artist_id,
+                                "zh_name": existing.zh_name or eff_zh,
+                                "aliases_json": list(
+                                    dict.fromkeys([*existing.aliases_json, raw, mapped_name])
+                                ),
+                            }
                         )
-                    else:
-                        is_cn_base = _is_chinese_name(canon_base)
-                if not eff_zh and mb_zh:
-                    eff_zh = mb_zh
-                for al in extracted_aliases:
-                    if al not in mb_aliases:
-                        mb_aliases.append(al)
-        except Exception:
-            pass
+                    )
+                if existing.mb_artist_id or not allow_online or http_client is None:
+                    return _record_to_resolved(existing, bilingual=bilingual, zh_hint=eff_zh)
 
-    if db is not None:
-        persisted = db.upsert_music_artist(
-            MusicArtistRecord(
-                canonical_key=normalize_artist_key(canon_base),
-                mb_artist_id=mb_id,
-                canonical_name=canon_base,
-                sort_name=sort_base,
-                zh_name=eff_zh,
-                is_chinese=is_cn_base,
-                aliases_json=[a for a in mb_aliases if a],
+        # 2. Online MusicBrainz /ws/2/artist lookup when uncached / missing MBID
+        mb_id: str | None = mb_artist_id_hint or (existing.mb_artist_id if existing else None)
+        mb_aliases: list[str] = []
+        if curated is not None:
+            mb_aliases.extend([canon_base, raw, mapped_name])
+        else:
+            mb_aliases.extend([raw, mapped_name])
+
+        if allow_online and http_client is not None and not mb_id:
+            try:
+                q_name = strip_bilingual_parens(canon_base if curated is not None else mapped_name)
+                escaped_q = q_name.replace("\\", "\\\\").replace('"', '\\"')
+                data = await http_client.get_json(
+                    "musicbrainz",
+                    _MB_ARTIST_SEARCH,
+                    params={"query": f'"{escaped_q}"', "fmt": "json", "limit": 5},
+                    cache_key=f"mb:artist:q:{normalize_artist_key(q_name)}",
+                )
+                artists = (data or {}).get("artists") or []
+                matched_mb: dict[str, Any] | None = None
+                target_keys = {normalize_artist_key(q_name), lookup_key}
+                for cand in artists:
+                    if not isinstance(cand, dict):
+                        continue
+                    score = int(cand.get("score") or 0)
+                    cname = str(cand.get("name") or "")
+                    csort = str(cand.get("sort-name") or "")
+                    calias = [
+                        str(a.get("name") or "") for a in (cand.get("aliases") or []) if isinstance(a, dict)
+                    ]
+                    cand_keys = {
+                        normalize_artist_key(cname),
+                        normalize_artist_key(csort),
+                        *(normalize_artist_key(x) for x in calias),
+                    } - {""}
+                    if score >= 90 and (target_keys & cand_keys):
+                        matched_mb = cand
+                        break
+                if matched_mb is None and artists and isinstance(artists[0], dict):
+                    if int(artists[0].get("score") or 0) >= 95:
+                        matched_mb = artists[0]
+                if matched_mb is not None and matched_mb.get("id"):
+                    mb_id = str(matched_mb["id"])
+                    mb_zh, extracted_aliases = _extract_mb_zh_and_aliases(matched_mb)
+                    if curated is None:
+                        canon_base = str(matched_mb.get("name") or canon_base).strip() or canon_base
+                        sort_base = str(matched_mb.get("sort-name") or sort_base).strip() or sort_base
+                        mb_country = str(matched_mb.get("country") or "").upper()
+                        if mb_country:
+                            is_cn_base = mb_country in {"CN", "TW", "HK", "MO", "SG"} and _is_chinese_name(
+                                canon_base
+                            )
+                        else:
+                            is_cn_base = _is_chinese_name(canon_base)
+                    if not eff_zh and mb_zh:
+                        eff_zh = mb_zh
+                    for al in extracted_aliases:
+                        if al not in mb_aliases:
+                            mb_aliases.append(al)
+            except Exception:
+                pass
+
+        if db is not None:
+            persisted = db.upsert_music_artist(
+                MusicArtistRecord(
+                    canonical_key=normalize_artist_key(canon_base),
+                    mb_artist_id=mb_id,
+                    canonical_name=canon_base,
+                    sort_name=sort_base,
+                    zh_name=eff_zh,
+                    is_chinese=is_cn_base,
+                    aliases_json=[a for a in mb_aliases if a],
+                )
             )
-        )
-        return _record_to_resolved(persisted, bilingual=bilingual, zh_hint=eff_zh)
+            return _record_to_resolved(persisted, bilingual=bilingual, zh_hint=eff_zh)
 
     disp, srt, is_cn = normalize_music_artist(
         canon_base, bilingual=bilingual, zh_hint=eff_zh, aliases=user_aliases
@@ -333,10 +365,13 @@ async def _find_netease_portrait_url(
                 params={"s": term, "type": "100", "limit": "5"},
                 headers=_NETEASE_HEADERS,
                 cache_key=f"netease:artist:{normalize_artist_key(term)}",
+                cache_validator=is_valid_netease_result,
             )
         except Exception:
             continue
-        for row in ((data or {}).get("result") or {}).get("artists") or []:
+        if not is_valid_netease_result(data):
+            continue
+        for row in data["result"].get("artists") or []:
             if not isinstance(row, dict):
                 continue
             rname = str(row.get("name") or "")
@@ -398,7 +433,7 @@ async def _find_wikidata_portrait_url(
 
 def _atomic_copy(src: Path, dst: Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dst.with_name(f".{dst.stem}.tmp{dst.suffix}")
+    tmp = dst.with_name(f".{dst.stem}.tmp.{uuid.uuid4().hex[:8]}{dst.suffix}")
     shutil.copy2(src, tmp)
     os.replace(tmp, dst)
 
@@ -420,73 +455,81 @@ async def fetch_artist_portrait(
     if target_path.is_file() and target_path.stat().st_size > 2048:
         return ("exists", target_path)
 
-    cached_path: Path | None = None
-    if db is not None:
-        rec = (
-            db.get_music_artist_by_mbid(artist.mb_artist_id)
-            if artist.mb_artist_id
-            else db.find_music_artist_by_alias(artist.canonical_name)
-        )
-        if rec and rec.image_cache_path:
-            cand = Path(rec.image_cache_path)
+    artist_ident = artist.mb_artist_id or artist.canonical_key
+    miss_key = f"artist_portrait:miss:{artist_ident}"
+
+    async with _scoped_artist_lock("portrait", artist_ident if not dry_run else ""):
+        cached_path: Path | None = None
+        if db is not None:
+            rec = (
+                db.get_music_artist_by_mbid(artist.mb_artist_id)
+                if artist.mb_artist_id
+                else db.find_music_artist_by_alias(artist.canonical_name)
+            )
+            if rec and rec.image_cache_path:
+                cand = Path(rec.image_cache_path)
+                if cand.is_file() and cand.stat().st_size > 2048:
+                    cached_path = cand
+        if cached_path is None:
+            cand = _artist_cache_file(artist, cache_dir)
             if cand.is_file() and cand.stat().st_size > 2048:
                 cached_path = cand
-    if cached_path is None:
-        cand = _artist_cache_file(artist, cache_dir)
-        if cand.is_file() and cand.stat().st_size > 2048:
-            cached_path = cand
 
-    if cached_path is not None:
+        if cached_path is not None:
+            if dry_run:
+                return ("would_copy_artist_art", target_path)
+            _atomic_copy(cached_path, target_path)
+            return ("cache", target_path)
+
         if dry_run:
-            return ("would_copy_artist_art", target_path)
-        _atomic_copy(cached_path, target_path)
-        return ("cache", target_path)
+            return ("would_fetch_artist_art", target_path)
+        if db is not None and db.get_cache(miss_key) is not None:
+            return ("none", None)
+        if http_client is None:
+            return ("none", None)
 
-    if dry_run:
-        return ("would_fetch_artist_art", target_path)
-    if http_client is None:
-        return ("none", None)
-
-    cache_dst = _artist_cache_file(artist, cache_dir)
-    cache_dst.parent.mkdir(parents=True, exist_ok=True)
-    fetch_steps = (
-        ("deezer", lambda: _find_deezer_portrait_url(artist, http_client)),
-        ("netease", lambda: _find_netease_portrait_url(artist, http_client)),
-        ("wikimedia", lambda: _find_wikidata_portrait_url(artist, http_client, max_px)),
-    )
-    for src_name, locator in fetch_steps:
-        url = await locator()
-        if not url:
-            continue
-        try:
-            raw = await http_client.get_bytes("artwork", url)
-            if len(raw) < 200 or len(raw) > 15_000_000:
+        cache_dst = _artist_cache_file(artist, cache_dir)
+        cache_dst.parent.mkdir(parents=True, exist_ok=True)
+        fetch_steps = (
+            ("deezer", lambda: _find_deezer_portrait_url(artist, http_client)),
+            ("netease", lambda: _find_netease_portrait_url(artist, http_client)),
+            ("wikimedia", lambda: _find_wikidata_portrait_url(artist, http_client, max_px)),
+        )
+        for src_name, locator in fetch_steps:
+            url = await locator()
+            if not url:
                 continue
-            tmp_dl = cache_dir / f".dl_{os.getpid()}.img"
             try:
-                tmp_dl.write_bytes(raw)
-                if validate_and_resize_cover(tmp_dl, cache_dst, max_px=max_px):
-                    _atomic_copy(cache_dst, target_path)
-                    if db is not None:
-                        db.upsert_music_artist(
-                            MusicArtistRecord(
-                                canonical_key=artist.canonical_key,
-                                mb_artist_id=artist.mb_artist_id,
-                                canonical_name=artist.canonical_name,
-                                sort_name=artist.sort_name,
-                                zh_name=artist.zh_name,
-                                is_chinese=artist.is_chinese,
-                                aliases_json=artist.aliases,
-                                image_url=url,
-                                image_source=src_name,
-                                image_cache_path=str(cache_dst),
+                raw = await http_client.get_bytes("artwork", url, timeout=8.0, max_attempts=2)
+                if len(raw) < 200 or len(raw) > 15_000_000:
+                    continue
+                tmp_dl = cache_dir / f".dl_{os.getpid()}_{uuid.uuid4().hex[:10]}.img"
+                try:
+                    tmp_dl.write_bytes(raw)
+                    if validate_and_resize_cover(tmp_dl, cache_dst, max_px=max_px):
+                        _atomic_copy(cache_dst, target_path)
+                        if db is not None:
+                            db.upsert_music_artist(
+                                MusicArtistRecord(
+                                    canonical_key=artist.canonical_key,
+                                    mb_artist_id=artist.mb_artist_id,
+                                    canonical_name=artist.canonical_name,
+                                    sort_name=artist.sort_name,
+                                    zh_name=artist.zh_name,
+                                    is_chinese=artist.is_chinese,
+                                    aliases_json=artist.aliases,
+                                    image_url=url,
+                                    image_source=src_name,
+                                    image_cache_path=str(cache_dst),
+                                )
                             )
-                        )
-                    return (src_name, target_path)
-            finally:
-                if tmp_dl.exists():
-                    tmp_dl.unlink(missing_ok=True)
-        except Exception:
-            continue
+                        return (src_name, target_path)
+                finally:
+                    if tmp_dl.exists():
+                        tmp_dl.unlink(missing_ok=True)
+            except Exception:
+                continue
 
-    return ("none", None)
+        if db is not None:
+            db.set_cache(miss_key, "artist_portrait", artist.canonical_name, {"miss": True}, ttl_days=14)
+        return ("none", None)
