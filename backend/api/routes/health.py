@@ -42,7 +42,7 @@ async def get_health(state: AppState = Depends(get_state)) -> dict[str, Any]:
 
     return {
         "status": "ok",
-        "version": "1.2.1",
+        "version": "1.2.2",
         "ffmpeg_available": ffmpeg_available,
         "jellyfin_ok": jf_ok,
         "jellyfin_version": jf_version,

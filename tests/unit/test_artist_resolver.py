@@ -664,9 +664,11 @@ async def test_sync_music_enrichment_mbid_alignment_and_multi_album(tmp_path: Pa
     _make_flac(t1, with_padding=True)
     _make_flac(t2, with_padding=True)
 
-    # Pre-seed polluted stale shifted MBID tags on both FLACs
+    # Pre-seed polluted stale shifted MBID tags and legacy `album artist` / `albumartists` on both FLACs
     for fp in (t1, t2):
         fl = FLAC(fp)
+        fl["album artist"] = ["Legacy Duplicate Artist"]
+        fl["albumartists"] = ["Ado", "Legacy Ado"]
         fl["musicbrainz_artistid"] = ["6df54992-1301-47cb-aef2-45662b087b9c"]
         fl["musicbrainz_albumid"] = ["stale-album-id"]
         fl.save(padding=lambda info: max(4096, info.padding))
@@ -747,3 +749,116 @@ async def test_sync_music_enrichment_mbid_alignment_and_multi_album(tmp_path: Pa
     assert "musicbrainz_albumid" not in fl1
     assert fl2["album"] == ["ウタの歌"]
     assert fl2["date"] == ["2022"]
+    assert "album artist" not in fl1
+    assert "albumartists" not in fl1
+    assert "album artist" not in fl2
+    assert "albumartists" not in fl2
+
+
+def test_bracket_aware_split_reversed_match_and_curated_aliases() -> None:
+    from backend.providers.artist_resolver import ResolvedMusicArtist, _artist_matches
+    from backend.providers.music_taxonomy import (
+        clean_artist_name,
+        normalize_music_artist,
+        split_multi_artists,
+    )
+
+    assert clean_artist_name("Poppin'Party (愛美, 大塚紗英, 西本りみ)") == "Poppin'Party"
+    assert split_multi_artists("Poppin'Party (愛美, 大塚紗英, 西本りみ)") == ["Poppin'Party"]
+    assert split_multi_artists("シカ部 [鹿乃子のこ, 虎視虎子, 虎視餡子, 馬車芽めめ]") == ["シカ部"]
+    assert split_multi_artists("アビドス高等学校対策委員会<ホシノ(CV:花守ゆみり)、シロコ(CV:小倉唯)>") == [
+        "アビドス高等学校対策委員会"
+    ]
+    assert split_multi_artists("ウタヒメドリームオールスターズ 【夢咲いぶき, 萩原ひまわり】") == [
+        "ウタヒメドリームオールスターズ"
+    ]
+    assert split_multi_artists("キャロル&チューズデイ(Vo.Nai Br.XX&Celeina Ann)/アンジェラ(Vo.Alisa)") == [
+        "キャロル",
+        "チューズデイ",
+        "アンジェラ",
+    ]
+    assert split_multi_artists(
+        "コーロまちカド(シャミ子・桃・リリス・ミカンCV:小原好美・鬼頭明里)/shami momo"
+    ) == ["コーロまちカド", "shami momo"]
+    assert split_multi_artists("シャノワール(灰桜(和氣あず未)、鴉羽(楠木ともり))") == ["シャノワール"]
+    assert clean_artist_name("SawanoHiroyuki[nZk]") == "SawanoHiroyuki[nZk]"
+    assert clean_artist_name("ryo (supercell)") == "ryo (supercell)"
+    corp_name = "(有)はしやすめwithオンパシラオールスターズ"
+    assert clean_artist_name(corp_name) == corp_name
+    assert split_multi_artists("Artist A (feat. 花譜, 幾田りら)") == ["Artist A", "花譜", "幾田りら"]
+
+    miyuki = ResolvedMusicArtist(
+        canonical_key="中島みゆき",
+        canonical_name="中島みゆき",
+        display_name="中島みゆき",
+        sort_name="Nakajima, Miyuki",
+        mb_artist_id="75312493-4d98-498e-8d75-62f88ceaf55c",
+    )
+    assert _artist_matches(miyuki, "Miyuki Nakajima") is True
+    assert (
+        _artist_matches(
+            ResolvedMusicArtist(
+                canonical_key="米津玄師",
+                canonical_name="米津玄師",
+                display_name="米津玄師",
+                sort_name="Yonezu, Kenshi",
+            ),
+            "Kenshi Yonezu",
+        )
+        is True
+    )
+    assert (
+        _artist_matches(
+            ResolvedMusicArtist(
+                canonical_key="earth, wind & fire",
+                canonical_name="Earth, Wind & Fire",
+                display_name="Earth, Wind & Fire",
+                sort_name="Earth, Wind & Fire",
+            ),
+            "Wind & Fire Earth",
+        )
+        is False
+    )
+    assert (
+        _artist_matches(
+            ResolvedMusicArtist(
+                canonical_key="オーイシマサヨシ",
+                canonical_name="オーイシマサヨシ",
+                display_name="オーイシマサヨシ",
+                sort_name="Oishi, Masayoshi",
+            ),
+            "沢村栄純(CV:逢坂良太) with オーイシマサヨシ",
+        )
+        is False
+    )
+
+    assert normalize_music_artist("Mayday", bilingual=False)[0] == "五月天"
+    assert normalize_music_artist("Lizzy Grant", bilingual=False)[0] == "Lana Del Rey"
+    assert normalize_music_artist("DECO27", bilingual=False)[0] == "DECO*27"
+    assert normalize_music_artist("Soutaiseiriron", bilingual=False)[0] == "相対性理論"
+
+
+@pytest.mark.asyncio
+async def test_resolve_music_artist_curated_overrides_stale_db_canonical(tmp_path: Path) -> None:
+    from backend.core.models import MusicArtistRecord
+    from backend.providers.artist_resolver import resolve_music_artist
+
+    db = Database(tmp_path / "app.db")
+    db.initialize()
+    db.upsert_music_artist(
+        MusicArtistRecord(
+            canonical_key="lizzy grant",
+            mb_artist_id="b7539c32-53e7-4908-bda3-81449c367da6",
+            canonical_name="Lizzy Grant",
+            sort_name="Lizzy Grant",
+            aliases_json=["Lizzy Grant"],
+        )
+    )
+    res = await resolve_music_artist("Lana Del Rey", db=db, bilingual=False, allow_online=False)
+    assert res.canonical_name == "Lana Del Rey"
+    assert res.display_name == "Lana Del Rey"
+    assert res.sort_name == "Del Rey, Lana"
+    persisted = db.get_music_artist_by_mbid("b7539c32-53e7-4908-bda3-81449c367da6")
+    assert persisted is not None
+    assert persisted.canonical_key == "lana del rey"
+    assert persisted.canonical_name == "Lana Del Rey"

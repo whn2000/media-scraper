@@ -40,6 +40,7 @@ CURATED_MUSIC_ARTISTS: dict[str, tuple[str, str, bool, str]] = {
     "王力宏": ("王力宏", "Leehom Wang", True, ""),
     "蔡依林": ("蔡依林", "Jolin Tsai", True, ""),
     "五月天": ("五月天", "Mayday", True, ""),
+    "mayday": ("五月天", "Mayday", True, ""),
     "beyond": ("Beyond", "Beyond", True, ""),
     "毛不易": ("毛不易", "Mao Buyi", True, ""),
     "kaf": ("花譜", "KAF", False, "花谱"),
@@ -87,6 +88,7 @@ CURATED_MUSIC_ARTISTS: dict[str, tuple[str, str, bool, str]] = {
     "zard": ("ZARD", "ZARD", False, ""),
     "lisa": ("LiSA", "LiSA", False, ""),
     "deco*27": ("DECO*27", "DECO*27", False, ""),
+    "deco27": ("DECO*27", "DECO*27", False, ""),
     "mili": ("Mili", "Mili", False, ""),
     "ado": ("Ado", "Ado", False, ""),
     "nakajima miyuki": ("中島みゆき", "Nakajima, Miyuki", False, "中岛美雪"),
@@ -94,6 +96,10 @@ CURATED_MUSIC_ARTISTS: dict[str, tuple[str, str, bool, str]] = {
     "中岛美雪": ("中島みゆき", "Nakajima, Miyuki", False, "中岛美雪"),
     "taylor swift": ("Taylor Swift", "Taylor Swift", False, "泰勒·斯威夫特"),
     "pink floyd": ("Pink Floyd", "Pink Floyd", False, "平克·弗洛伊德"),
+    "lana del rey": ("Lana Del Rey", "Del Rey, Lana", False, "拉娜·德雷"),
+    "lizzy grant": ("Lana Del Rey", "Del Rey, Lana", False, "拉娜·德雷"),
+    "相対性理論": ("相対性理論", "Soutaiseiriron", False, ""),
+    "soutaiseiriron": ("相対性理論", "Soutaiseiriron", False, ""),
 }
 
 _PROTECTED_ARTIST_NAMES: set[str] = {
@@ -136,6 +142,13 @@ _CV_SUFFIX_RE = re.compile(
 )
 _HANGUL_PAREN_RE = re.compile(r"\s*\([^\)]*[\uac00-\ud7af][^\)]*\)$")
 _LATIN_PAREN_RE = re.compile(r"\s*\([A-Za-z0-9\s.'&-]+\)$")
+_CLOSE_TO_OPEN: dict[str, str] = {")": "(", "]": "[", "】": "【", ">": "<"}
+_OPEN_TO_CLOSE: dict[str, str] = {v: k for k, v in _CLOSE_TO_OPEN.items()}
+_MEMBER_ROSTER_RE = re.compile(
+    r"[,、;；&/／×\u2022]|(?:^|[^A-Za-z])(?:CV|Vo)\s*[:.]",
+    re.IGNORECASE,
+)
+_PAREN_FEAT_INNER_RE = re.compile(r"^(?:feat\.?|ft\.?|featuring|with)\b", re.IGNORECASE)
 
 _VA_ALIAS_KEYS: set[str] = {
     "various artists",
@@ -202,6 +215,7 @@ _MULTI_SPLIT_RE = re.compile(
     rf"|\s*＆\s*"
     rf"|(?<=[{_CJK_CHAR}])\s*&\s*|\s*&\s*(?=[{_CJK_CHAR}])"
     rf"|(?<=[{_CJK_CHAR}])\s*/\s*|\s*/\s*(?=[{_CJK_CHAR}])"
+    rf"|(?<=[\)\]】>])\s*/\s*|\s*/\s*(?=[\(\[【<])"
     rf"|(?<=[{_CJK_CHAR}])\s*,\s*|\s*,\s*(?=[{_CJK_CHAR}])",
     re.IGNORECASE,
 )
@@ -232,8 +246,67 @@ def strip_bilingual_parens(name: str) -> str:
     return name.strip()
 
 
+def _strip_member_roster(name: str) -> str:
+    """Strip trailing bracketed unit member lists (e.g. `Poppin'Party (愛美, ...)` -> `Poppin'Party`)."""
+    s = name.strip()
+    while len(s) >= 3 and s[-1] in _CLOSE_TO_OPEN:
+        stack: list[str] = [s[-1]]
+        open_idx = -1
+        for idx in range(len(s) - 2, -1, -1):
+            ch = s[idx]
+            if ch in _CLOSE_TO_OPEN:
+                stack.append(ch)
+            elif ch in _OPEN_TO_CLOSE:
+                if _OPEN_TO_CLOSE[ch] == stack[-1]:
+                    stack.pop()
+                    if not stack:
+                        open_idx = idx
+                        break
+                elif len(stack) > 1 and _OPEN_TO_CLOSE[ch] in stack:
+                    stack.pop()
+        if open_idx <= 0:
+            break
+        base = s[:open_idx].strip()
+        inner = s[open_idx + 1 : -1].strip()
+        if not base or _PAREN_FEAT_INNER_RE.match(inner):
+            break
+        if _MEMBER_ROSTER_RE.search(inner):
+            s = base
+            continue
+        break
+    return s
+
+
+def _split_top_level(text: str, pattern: re.Pattern[str]) -> list[str]:
+    """Split text by regex matches outside balanced brackets `() [] 【】 <>`."""
+    depths: list[int] = [0] * (len(text) + 1)
+    stack: list[str] = []
+    for i, ch in enumerate(text):
+        depths[i] = len(stack)
+        if ch in _OPEN_TO_CLOSE:
+            stack.append(_OPEN_TO_CLOSE[ch])
+        elif ch in _CLOSE_TO_OPEN and stack:
+            if ch == stack[-1]:
+                stack.pop()
+            elif ch in stack:
+                while stack and stack[-1] != ch:
+                    stack.pop()
+                if stack:
+                    stack.pop()
+    depths[len(text)] = len(stack)
+
+    parts: list[str] = []
+    last = 0
+    for m in pattern.finditer(text):
+        if depths[m.start()] == 0:
+            parts.append(text[last : m.start()])
+            last = m.end()
+    parts.append(text[last:])
+    return parts
+
+
 def clean_artist_name(name: str) -> str:
-    """Clean fullwidth ASCII, CJK spacing, CV suffixes, and bilingual/script parens."""
+    """Clean fullwidth ASCII, CJK spacing, CV suffixes, member rosters, and bilingual/script parens."""
     s = (name or "").translate(_FULLWIDTH_ASCII_TRANS)
     s = re.sub(r"\s+", " ", s).strip()
     if not s:
@@ -244,6 +317,7 @@ def clean_artist_name(name: str) -> str:
         if not stripped or stripped == s:
             break
         s = stripped
+    s = _strip_member_roster(s)
     s = strip_bilingual_parens(s)
 
     m_kr = _HANGUL_PAREN_RE.search(s)
@@ -311,7 +385,7 @@ def split_multi_artists(raw: str) -> list[str]:
         if normalize_artist_key(chunk_clean) in _PROTECTED_ARTIST_NAMES:
             raw_parts.append(clean_artist_name(chunk_clean) or chunk_clean)
             continue
-        for piece in _MULTI_SPLIT_RE.split(chunk_clean):
+        for piece in _split_top_level(chunk_clean, _MULTI_SPLIT_RE):
             item = clean_artist_name(piece.strip(" ,;"))
             if item:
                 raw_parts.append(item)

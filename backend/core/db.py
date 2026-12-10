@@ -801,7 +801,12 @@ class Database:
                     return rec
             return None
 
-    def upsert_music_artist(self, record: MusicArtistRecord) -> MusicArtistRecord:
+    def upsert_music_artist(
+        self,
+        record: MusicArtistRecord,
+        *,
+        prefer_record_canonical: bool = False,
+    ) -> MusicArtistRecord:
         now = _utc_now()
         with self.connection() as conn:
             existing_row: sqlite3.Row | None = None
@@ -862,9 +867,31 @@ class Database:
 
             mb_id = record.mb_artist_id or existing.mb_artist_id
             zh_name = record.zh_name or existing.zh_name
-            canon_name = existing.canonical_name or record.canonical_name
-            sort_name = record.sort_name or existing.sort_name
-            is_cn = existing.is_chinese or record.is_chinese
+            canon_key = existing.canonical_key
+            if (
+                prefer_record_canonical
+                and record.canonical_key
+                and record.canonical_key != existing.canonical_key
+            ):
+                clash = conn.execute(
+                    "SELECT id FROM music_artists WHERE canonical_key = ? AND id != ?",
+                    (record.canonical_key, existing.id),
+                ).fetchone()
+                if clash is None:
+                    canon_key = record.canonical_key
+            canon_name = (
+                (record.canonical_name or existing.canonical_name)
+                if prefer_record_canonical
+                else (existing.canonical_name or record.canonical_name)
+            )
+            sort_name = (
+                (record.sort_name or existing.sort_name)
+                if prefer_record_canonical
+                else (record.sort_name or existing.sort_name)
+            )
+            is_cn = (
+                record.is_chinese if prefer_record_canonical else (existing.is_chinese or record.is_chinese)
+            )
             img_url = record.image_url or existing.image_url
             img_src = record.image_source or existing.image_source
             img_cache = record.image_cache_path or existing.image_cache_path
@@ -872,6 +899,7 @@ class Database:
             conn.execute(
                 """
                 UPDATE music_artists SET
+                    canonical_key = ?,
                     mb_artist_id = ?,
                     canonical_name = ?,
                     sort_name = ?,
@@ -885,6 +913,7 @@ class Database:
                 WHERE id = ?
                 """,
                 (
+                    canon_key,
                     mb_id,
                     canon_name,
                     sort_name,

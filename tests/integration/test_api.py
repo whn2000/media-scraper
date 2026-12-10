@@ -250,7 +250,7 @@ def test_health_stats_and_security_headers(api_env: dict[str, object]) -> None:
         assert res.status_code == 200
         body = res.json()
         assert body["status"] == "ok"
-        assert body["version"] == "1.2.1"
+        assert body["version"] == "1.2.2"
         assert "ffmpeg_available" in body
         assert isinstance(body["ffmpeg_available"], bool)
         assert body["jellyfin_ok"] is True

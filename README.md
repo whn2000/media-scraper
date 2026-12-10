@@ -26,7 +26,7 @@
 ## 快速部署 (Docker / Dockge / CasaOS)
 
 - 源码仓库：[https://github.com/whn2000/media-scraper](https://github.com/whn2000/media-scraper)
-- Docker Hub 镜像：`fuxe/media-scraper:latest`（稳定版本标签如 `v1.2.1`，架构 `linux/amd64`）
+- Docker Hub 镜像：`fuxe/media-scraper:latest`（稳定版本标签如 `v1.2.2`，架构 `linux/amd64`）
 
 1. 直接使用本仓库中的 [compose.yaml](compose.yaml) 部署，或运行：
 

@@ -211,10 +211,25 @@ async def resolve_music_artist(
                 existing = db.find_music_artist_by_alias(mapped_name)
             if existing is None and raw != mapped_name:
                 existing = db.find_music_artist_by_alias(raw)
+            if existing is None and curated is not None:
+                for curated_alias, curated_entry in CURATED_MUSIC_ARTISTS.items():
+                    if curated_entry[0] == canon_base:
+                        existing = db.find_music_artist_by_alias(curated_alias)
+                        if existing is not None:
+                            break
             if existing is not None:
-                # Update DB if new MBID hint or zh_hint arrived
+                curated_drift = bool(
+                    curated is not None
+                    and (
+                        existing.canonical_name != canon_base
+                        or existing.sort_name != sort_base
+                        or existing.is_chinese != is_cn_base
+                    )
+                )
+                # Update DB if curated canonical changed, or new MBID/zh_hint/alias arrived
                 needs_upd = bool(
-                    (mb_artist_id_hint and not existing.mb_artist_id)
+                    curated_drift
+                    or (mb_artist_id_hint and not existing.mb_artist_id)
                     or (eff_zh and not existing.zh_name and not existing.is_chinese)
                     or (
                         normalize_artist_key(raw)
@@ -222,16 +237,25 @@ async def resolve_music_artist(
                     )
                 )
                 if needs_upd:
-                    existing = db.upsert_music_artist(
-                        existing.model_copy(
-                            update={
-                                "mb_artist_id": mb_artist_id_hint or existing.mb_artist_id,
-                                "zh_name": existing.zh_name or eff_zh,
-                                "aliases_json": list(
-                                    dict.fromkeys([*existing.aliases_json, raw, mapped_name])
-                                ),
+                    upd: dict[str, Any] = {
+                        "mb_artist_id": mb_artist_id_hint or existing.mb_artist_id,
+                        "zh_name": existing.zh_name or eff_zh,
+                        "aliases_json": list(
+                            dict.fromkeys([*existing.aliases_json, raw, mapped_name, canon_base])
+                        ),
+                    }
+                    if curated is not None:
+                        upd.update(
+                            {
+                                "canonical_key": normalize_artist_key(canon_base),
+                                "canonical_name": canon_base,
+                                "sort_name": sort_base,
+                                "is_chinese": is_cn_base,
                             }
                         )
+                    existing = db.upsert_music_artist(
+                        existing.model_copy(update=upd),
+                        prefer_record_canonical=curated is not None,
                     )
                 if existing.mb_artist_id or not allow_online or http_client is None:
                     return _record_to_resolved(existing, bilingual=bilingual, zh_hint=eff_zh)
@@ -321,7 +345,8 @@ async def resolve_music_artist(
                     zh_name=eff_zh,
                     is_chinese=is_cn_base,
                     aliases_json=[a for a in mb_aliases if a],
-                )
+                ),
+                prefer_record_canonical=curated is not None,
             )
             return _record_to_resolved(persisted, bilingual=bilingual, zh_hint=eff_zh)
 
@@ -348,19 +373,27 @@ def _artist_cache_file(artist: ResolvedMusicArtist, cache_dir: Path) -> Path:
     return cache_dir / name
 
 
+def _expand_artist_match_keys(name: str) -> set[str]:
+    k = normalize_artist_key(name)
+    if not k:
+        return set()
+    keys = {k}
+    if ", " in k:
+        parts = [p.strip() for p in k.split(",")]
+        if len(parts) == 2 and all(parts) and not any(ch in parts[1] for ch in "&/"):
+            keys.add(f"{parts[1]} {parts[0]}")
+    return keys
+
+
 def _artist_matches(
     artist: ResolvedMusicArtist, candidate_name: str, extra_aliases: list[str] | None = None
 ) -> bool:
-    pool = {
-        normalize_artist_key(artist.canonical_name),
-        normalize_artist_key(artist.sort_name),
-        normalize_artist_key(artist.zh_name),
-        *(normalize_artist_key(a) for a in artist.aliases),
-    } - {""}
-    c_pool = {
-        normalize_artist_key(candidate_name),
-        *(normalize_artist_key(x) for x in (extra_aliases or [])),
-    } - {""}
+    pool: set[str] = set()
+    for src_name in (artist.canonical_name, artist.sort_name, artist.zh_name, *artist.aliases):
+        pool |= _expand_artist_match_keys(src_name)
+    c_pool: set[str] = set()
+    for cand in (candidate_name, *(extra_aliases or [])):
+        c_pool |= _expand_artist_match_keys(cand)
     if pool & c_pool:
         return True
     ck = normalize_artist_key(candidate_name)

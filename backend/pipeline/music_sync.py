@@ -382,7 +382,9 @@ async def sync_music_enrichment(
             eff_mb_album = None if is_multi_album else mb_album_id
             eff_mb_rg = None if is_multi_album else mb_release_group_id
 
-            del_vorbis_keys: set[str] = set()
+            del_vorbis_keys: set[str] = {"ALBUM ARTIST", "ALBUM_ARTIST"}
+            if len(aa_displays) <= 1:
+                del_vorbis_keys.add("ALBUMARTISTS")
             del_txxx_keys: set[str] = set()
             if not eff_trk_mbids:
                 del_vorbis_keys.add("MUSICBRAINZ_ARTISTID")
