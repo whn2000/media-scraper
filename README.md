@@ -12,7 +12,7 @@
   - **BD 原盘 (`bd`)**：识别单碟与多碟套装（`Disc 1 / Disc 2`）以及同目录 `BDMV/` 结构，自动跳过音频特典碟，输出完整电影型 `.nfo` 与本地/TMDB 海报。
   - **演唱会 (`concerts`)**：支持单文件、多视角/多版本（`[本篇]`、`[定点视角]`）与多日合集（`DAY-1` / `DAY-2`），内置时长/关键词误放检测（自动标记 `mv/` 中疑似演唱会的长视频）。
   - **音乐录影带 (`mv`)**：按 `歌手/歌曲名 (年份)` 规范硬链接，生成 `<musicvideo>` NFO，强制写入 `<lockdata>true</lockdata>` 防止 Jellyfin 覆盖人工核验元数据。
-  - **音乐专辑与单曲 (`music`)**：将 `media/music` 同盘硬链接到 `link/music`（散落根目录单曲路由至 `_Singles/<stem>/`），聚合 **iTunes + 网易云音乐 + MusicBrainz + VGMdb** 音轨时长指纹匹配；基于 **MusicBrainz MBID + NFKC + 别名表** 防止中/日/英歌手分裂并自动拆分 `feat.`/`/`/`、` 多艺人，写入 **原语言 (中文翻译)** 双语标签、**网易云 + LRCLIB** 双语时间轴对齐 `.lrc` 歌词，并自动获取缓存 **Deezer / 网易云 / Wikidata** 本地艺人头像 `artist.jpg` 供 **Navidrome** 展示。
+  - **音乐专辑与单曲 (`music`)**：将 `media/music` 同盘硬链接到 `link/music`（散落根目录单曲路由至 `_Singles/<stem>/`），聚合 **iTunes + 网易云音乐 + MusicBrainz + VGMdb** 音轨时长指纹匹配；基于 **MusicBrainz MBID + NFKC + 别名表** 防止中/日/英歌手分裂并自动拆分 `feat.`/`/`/`、` 多艺人，默认统一规范原名（可选 **原语言 (中文翻译)** 双语标签）、**网易云 + LRCLIB** 双语时间轴对齐 `.lrc` 歌词，并自动获取缓存 **Deezer / 网易云 / Wikidata** 本地艺人头像 `artist.jpg` 供 **Navidrome** 展示。
 - **PT 做种零风险 & 省空间安全防护**：
   - 按配置物理盘根路径（如 `/mnt/hc620`、`/mnt/hc6202`）独立规划目标路径；严禁修改 `media/` 源目录，视频类校验 `st_nlink >= 2`。
   - 音乐写标签前严格校验目标位于 `link/music/` 且磁盘剩余空间 `>= min_free_gb`（默认 `850 GiB`），通过 `cp --reflink=always` 做 Btrfs CoW 隔离后再改写标签；FLAC 在内存中预探测 Vorbis Comment 是否可利用现有 `PADDING` 块原地写入（`audio_offset` 不变），`0-padding` 文件默认跳过重写以免复制整首音频。
@@ -26,7 +26,7 @@
 ## 快速部署 (Docker / Dockge / CasaOS)
 
 - 源码仓库：[https://github.com/whn2000/media-scraper](https://github.com/whn2000/media-scraper)
-- Docker Hub 镜像：`fuxe/media-scraper:latest`（稳定版本标签如 `v1.2.0`，架构 `linux/amd64`）
+- Docker Hub 镜像：`fuxe/media-scraper:latest`（稳定版本标签如 `v1.2.1`，架构 `linux/amd64`）
 
 1. 直接使用本仓库中的 [compose.yaml](compose.yaml) 部署，或运行：
 
