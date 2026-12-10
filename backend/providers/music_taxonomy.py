@@ -114,6 +114,81 @@ _PROTECTED_ARTIST_NAMES: set[str] = {
     "above & beyond",
     "florence + the machine",
     "twenty one pilots",
+    "leo/need",
+    "22/7",
+    "25時、ナイトコードで。",
+    "ワンダーランズ×ショウタイム",
+    "more more jump!",
+    "vivid bad squad",
+    "l'arc~en~ciel",
+    "f/a",
+    "m-flo",
+}
+
+_FULLWIDTH_ASCII_TRANS = str.maketrans(
+    {chr(cp): chr(cp - 0xFEE0) for cp in range(0xFF01, 0xFF5F)} | {"\u3000": " "}
+)
+_CJK_CHAR = r"\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"
+_CJK_SPACE_RE = re.compile(rf"(?<=[{_CJK_CHAR}])\s+(?=[{_CJK_CHAR}])")
+_CV_SUFFIX_RE = re.compile(
+    r"(?:\s*\(\s*CV\s*[:.\s][^\)]*(?:\)\s*\]?|\s*$)|\s*/\s*CV\s*[:.].*$)",
+    re.IGNORECASE,
+)
+_HANGUL_PAREN_RE = re.compile(r"\s*\([^\)]*[\uac00-\ud7af][^\)]*\)$")
+_LATIN_PAREN_RE = re.compile(r"\s*\([A-Za-z0-9\s.'&-]+\)$")
+
+_VA_ALIAS_KEYS: set[str] = {
+    "various artists",
+    "various artist",
+    "various",
+    "va",
+    "v.a.",
+    "v/a",
+    "aa.vv.",
+    "aavv",
+    "群星",
+    "合辑",
+    "合集",
+    "オムニバス",
+    "omnibus",
+    "compilation",
+    "sampler",
+    "ヴァリアス・アーティスト",
+    "ヴァリアス",
+    "さまざまなアーティスト",
+}
+
+_GENERIC_PLACEHOLDER_KEYS: set[str] = _VA_ALIAS_KEYS | {
+    "unknown",
+    "[unknown]",
+    "unknown artist",
+    "[unknown artist]",
+    "佚名",
+    "[佚名]",
+    "未知",
+    "[未知]",
+    "ost",
+    "soundtrack",
+    "original soundtrack",
+    "サントラ",
+    "サウンドトラック",
+    "karaoke",
+    "(karaoke)",
+    "カラオケ",
+    "オリジナル・カラオケ",
+    "instrumental",
+    "[instrumental]",
+    "(instrumental)",
+    "bonus",
+    "intro",
+    "outro",
+    "-",
+    "?",
+    "none",
+    "n/a",
+    "artist",
+    "other",
+    "others",
 }
 
 _PAREN_FEAT_RE = re.compile(
@@ -121,7 +196,13 @@ _PAREN_FEAT_RE = re.compile(
     re.IGNORECASE,
 )
 _MULTI_SPLIT_RE = re.compile(
-    r"\s+(?:feat\.?|ft\.?|featuring|vs\.?)\s+|\s*[、;；×]\s*|\s+/\s+|\s+／\s+|\s*／\s*",
+    rf"\s+(?:feat\.?|ft\.?|featuring|vs\.?)\s+"
+    rf"|\s*[、;；×]\s*"
+    rf"|\s+/\s+|\s*／\s*"
+    rf"|\s*＆\s*"
+    rf"|(?<=[{_CJK_CHAR}])\s*&\s*|\s*&\s*(?=[{_CJK_CHAR}])"
+    rf"|(?<=[{_CJK_CHAR}])\s*/\s*|\s*/\s*(?=[{_CJK_CHAR}])"
+    rf"|(?<=[{_CJK_CHAR}])\s*,\s*|\s*,\s*(?=[{_CJK_CHAR}])",
     re.IGNORECASE,
 )
 
@@ -145,33 +226,93 @@ _GENRE_RULES: list[tuple[re.Pattern[str], str]] = [
 
 def strip_bilingual_parens(name: str) -> str:
     """Strip appended translation parentheses such as `YOASOBI (夜游)` -> `YOASOBI`."""
-    m = re.match(r"^(.+?)\s*\([^\)]*[\u4e00-\u9fff][^\)]*\)$", name.strip())
+    m = re.match(r"^(.+?)\s*[\(\（][^\)\）]*[\u4e00-\u9fff][^\)\）]*[\)\）]$", name.strip())
     if m:
         return m.group(1).strip()
     return name.strip()
 
 
+def clean_artist_name(name: str) -> str:
+    """Clean fullwidth ASCII, CJK spacing, CV suffixes, and bilingual/script parens."""
+    s = (name or "").translate(_FULLWIDTH_ASCII_TRANS)
+    s = re.sub(r"\s+", " ", s).strip()
+    if not s:
+        return ""
+    s = strip_bilingual_parens(s)
+    while True:
+        stripped = _CV_SUFFIX_RE.sub("", s).strip()
+        if not stripped or stripped == s:
+            break
+        s = stripped
+    s = strip_bilingual_parens(s)
+
+    m_kr = _HANGUL_PAREN_RE.search(s)
+    if m_kr:
+        base = s[: m_kr.start()].strip()
+        if base and re.search(r"[A-Za-z]", base) and not re.search(r"[\uac00-\ud7af]", base):
+            s = base
+
+    if re.search(r"[\u4e00-\u9fff]", s) and not re.search(r"[\u3040-\u30ff]", s):
+        m_lat = _LATIN_PAREN_RE.search(s)
+        if m_lat:
+            base = s[: m_lat.start()].strip()
+            if base and re.search(r"[\u4e00-\u9fff]", base):
+                s = base
+
+    s = _CJK_SPACE_RE.sub("", s)
+    return re.sub(r"\s+", " ", s).strip()
+
+
 def normalize_artist_key(name: str) -> str:
-    """Return NFKC-normalized lowercase artist lookup key without bilingual suffix."""
-    stripped = strip_bilingual_parens(name or "")
-    nfkc = unicodedata.normalize("NFKC", stripped).replace("\u2019", "'").replace("\u2018", "'")
+    """Return NFKC-normalized lowercase artist lookup key unifying script/spacing variants."""
+    cleaned = clean_artist_name(name or "")
+    nfkc = unicodedata.normalize("NFKC", cleaned).replace("\u2019", "'").replace("\u2018", "'")
     nfkc = nfkc.replace("\u201c", '"').replace("\u201d", '"')
+    nfkc = nfkc.replace("\u301c", "~").replace("\uff5e", "~")
+    nfkc = nfkc.replace("\u30fb", "·").replace("\uff65", "·")
+    nfkc = _CJK_SPACE_RE.sub("", nfkc)
     return re.sub(r"\s+", " ", nfkc).strip().lower()
+
+
+def is_va_artist(name: str) -> bool:
+    """Return True when name refers to a generic Various Artists compilation credit."""
+    raw = re.sub(r"\s+", " ", (name or "").translate(_FULLWIDTH_ASCII_TRANS)).strip().lower()
+    if raw in _VA_ALIAS_KEYS:
+        return True
+    return normalize_artist_key(name) in _VA_ALIAS_KEYS
+
+
+def is_generic_placeholder_artist(name: str) -> bool:
+    """Return True when name is a generic VA/unknown/OST/karaoke black-hole token."""
+    raw = re.sub(r"\s+", " ", (name or "").translate(_FULLWIDTH_ASCII_TRANS)).strip().lower()
+    if raw in _GENERIC_PLACEHOLDER_KEYS:
+        return True
+    return normalize_artist_key(name) in _GENERIC_PLACEHOLDER_KEYS
 
 
 def split_multi_artists(raw: str) -> list[str]:
     """Split feat/collab artist strings while protecting hyphen/ampersand/slash group names."""
-    clean = (raw or "").strip()
+    clean = (raw or "").translate(_FULLWIDTH_ASCII_TRANS).strip()
+    clean = re.sub(r"\s+", " ", clean)
     if not clean:
         return []
     if normalize_artist_key(clean) in _PROTECTED_ARTIST_NAMES:
-        return [clean]
+        return [clean_artist_name(clean) or clean]
+
+    # Strip trailing standalone CV credits before splitting slash-delimited VA sublists
+    clean = _CV_SUFFIX_RE.sub("", clean).strip() or clean
 
     expanded = _PAREN_FEAT_RE.sub(lambda m: f"\x00{m.group(1)}", clean)
     raw_parts: list[str] = []
     for chunk in expanded.split("\x00"):
-        for piece in _MULTI_SPLIT_RE.split(chunk):
-            item = piece.strip(" ,;")
+        chunk_clean = chunk.strip(" ,;")
+        if not chunk_clean:
+            continue
+        if normalize_artist_key(chunk_clean) in _PROTECTED_ARTIST_NAMES:
+            raw_parts.append(clean_artist_name(chunk_clean) or chunk_clean)
+            continue
+        for piece in _MULTI_SPLIT_RE.split(chunk_clean):
+            item = clean_artist_name(piece.strip(" ,;"))
             if item:
                 raw_parts.append(item)
 
@@ -182,7 +323,7 @@ def split_multi_artists(raw: str) -> list[str]:
         if k and k not in seen:
             seen.add(k)
             out.append(part)
-    return out or [clean]
+    return out or [clean_artist_name(clean) or clean]
 
 
 def format_bilingual_artist(original: str, zh_name: str = "", *, is_chinese: bool = False) -> str:
@@ -204,7 +345,7 @@ def normalize_music_artist(
     aliases: dict[str, str] | None = None,
 ) -> tuple[str, str, bool]:
     """Return `(display_name, sort_name, is_chinese)` for an input artist name."""
-    raw = strip_bilingual_parens(name)
+    raw = clean_artist_name(name)
     if not raw:
         return ("", "", False)
     key = normalize_artist_key(raw)

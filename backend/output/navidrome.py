@@ -85,12 +85,15 @@ class NavidromeClient:
         except httpx.HTTPError as exc:
             return NavidromeStatus(ok=False, error=f"{type(exc).__name__}: {exc}")
 
-    async def start_scan(self) -> bool:
-        """Trigger an incremental Navidrome media library scan."""
+    async def start_scan(self, *, full_scan: bool = False) -> bool:
+        """Trigger a Navidrome media library scan (optionally forcing a full rescan)."""
         if not self.configured:
             return False
+        params = self._auth_params()
+        if full_scan:
+            params["fullScan"] = "true"
         try:
-            resp = await self._client.get("/rest/startScan", params=self._auth_params())
+            resp = await self._client.get("/rest/startScan", params=params)
             if resp.status_code != 200:
                 return False
             sub = (resp.json() or {}).get("subsonic-response") or {}

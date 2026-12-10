@@ -54,7 +54,7 @@ music:
   max_dirty_rewrite_gb: 30.0
   min_free_gb: 850.0
   fetch_lyrics: true
-  bilingual_artists: true
+  bilingual_artists: false
   write_tags: true
   require_reflink: true
   fetch_artist_art: true

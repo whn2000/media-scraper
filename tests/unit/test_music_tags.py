@@ -13,7 +13,7 @@ import httpx
 import pytest
 import respx
 from mutagen.flac import FLAC, Padding, Picture
-from mutagen.id3 import ID3
+from mutagen.id3 import ID3, TXXX
 from PIL import Image
 
 from backend.core.models import DiscRole, LinkKind, MediaCategory
@@ -151,6 +151,24 @@ def test_flac_padding_guard_preserves_audio_offset_and_skips_low_padding(tmp_pat
     assert flac_padding_info(zero_pad)[1] >= 1024
     assert FLAC(zero_pad)["album"] == [long_title]
 
+    # delete_keys strips stale shifted tags in place without changing audio offset
+    fl_del = FLAC(padded)
+    fl_del["musicbrainz_artistid"] = ["stale-mbid"]
+    fl_del.save(padding=lambda info: max(0, info.padding))
+    _, _, off_before_del = flac_padding_info(padded)
+    assert (
+        save_flac_inplace_checked(
+            padded,
+            tags,
+            allowed_roots=[allowed_root],
+            delete_keys={"MUSICBRAINZ_ARTISTID"},
+            require_reflink=False,
+        )
+        == "updated_inplace"
+    )
+    assert flac_padding_info(padded)[2] == off_before_del
+    assert "musicbrainz_artistid" not in FLAC(padded)
+
 
 def test_break_cow_and_path_allowlist_and_headroom(tmp_path: Path) -> None:
     from backend.output.music_tags import break_cow_if_needed, check_drive_headroom
@@ -234,6 +252,22 @@ def test_mp3_tags_and_cover_resize_and_embedded_extract(tmp_path: Path) -> None:
     assert str(id3["TCON"]) == "Anime / OST; J-Pop"
     assert str(id3["TPUB"]) == "Sony Music"
     assert str(id3["TXXX:CATALOGNUMBER"]) == "XSCL-73"
+
+    # delete_txxx removes stale MusicBrainz Artist Id on MP3
+    id3_pre = ID3(mp3)
+    id3_pre["TXXX:MusicBrainz Artist Id"] = TXXX(encoding=3, desc="MusicBrainz Artist Id", text="stale-id")
+    id3_pre.save(mp3, v2_version=3)
+    assert (
+        save_mp3_or_m4a_tags(
+            mp3,
+            allowed_roots=[allowed_root],
+            album="アイドル",
+            delete_txxx={"MusicBrainz Artist Id"},
+            require_reflink=False,
+        )
+        is True
+    )
+    assert "TXXX:MusicBrainz Artist Id" not in ID3(mp3)
 
     raw_img = tmp_path / "raw_cover.png"
     Image.new("RGB", (2000, 2000), (120, 40, 200)).save(raw_img)
@@ -344,6 +378,8 @@ async def test_navidrome_subsonic_client_auth_and_proxy_bypass() -> None:
             assert params["t"] == expected_t
 
             assert await client.start_scan() is True
-            assert scan_route.call_count == 1
+            assert await client.start_scan(full_scan=True) is True
+            assert dict(scan_route.calls[1].request.url.params)["fullScan"] == "true"
+            assert scan_route.call_count == 2
     finally:
         await client.aclose()

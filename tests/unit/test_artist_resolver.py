@@ -9,6 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 import respx
+from mutagen.flac import FLAC
 from PIL import Image
 
 from backend.core.db import Database
@@ -480,3 +481,269 @@ async def test_fetch_artist_portrait_concurrent_dedup_no_tmp_collision(tmp_path:
                     assert im.size == (800, 800)
             assert list(cache_dir.glob("*.tmp*")) == []
             assert list(cache_dir.glob(".dl_*")) == []
+
+
+def test_clean_artist_name_and_extended_multi_split() -> None:
+    from backend.providers.music_taxonomy import (
+        clean_artist_name,
+        is_generic_placeholder_artist,
+        is_va_artist,
+        normalize_artist_key,
+        split_multi_artists,
+    )
+
+    assert clean_artist_name("ＴＥＤＤＹＬＯＩＤ") == "TEDDYLOID"
+    assert clean_artist_name("米津 玄師") == "米津玄師"
+    assert clean_artist_name("藤原　基央") == "藤原基央"
+    assert clean_artist_name("TWICE (트와이스)") == "TWICE"
+    assert clean_artist_name("STAYC(스테이씨)") == "STAYC"
+    assert clean_artist_name("王心凌 (Cyndi Wang)") == "王心凌"
+    assert clean_artist_name("ペコリーヌ(CV.M・A・O)") == "ペコリーヌ"
+    assert clean_artist_name("イサミ・アオ（CV.鈴木崚汰）") == "イサミ・アオ"
+    assert clean_artist_name("Yoshiko Tsushima (CV. Aika Kobayashi)") == "Yoshiko Tsushima"
+    assert clean_artist_name("ryo (supercell)") == "ryo (supercell)"
+
+    assert normalize_artist_key("Ｒ・Ｏ・Ｎ") == normalize_artist_key("R·O·N")
+    assert normalize_artist_key("発熱巫女〜ず") == normalize_artist_key("発熱巫女～ず")
+
+    assert split_multi_artists("星尘/海伊") == ["星尘", "海伊"]
+    assert split_multi_artists("星尘, 海伊") == ["星尘", "海伊"]
+    assert split_multi_artists("米津玄師 & 宇多田ヒカル") == ["米津玄師", "宇多田ヒカル"]
+    assert split_multi_artists("白鷺陽芽(CV.小倉唯)＆綾小路美月") == ["白鷺陽芽", "綾小路美月"]
+    assert split_multi_artists("Leo/need") == ["Leo/need"]
+    assert split_multi_artists("25時、ナイトコードで。") == ["25時、ナイトコードで。"]
+    assert split_multi_artists("Yonezu, Kenshi") == ["Yonezu, Kenshi"]
+
+    assert is_va_artist("Ｖ．Ａ．") is True
+    assert is_va_artist("群星") is True
+    assert is_generic_placeholder_artist("OST") is True
+    assert is_generic_placeholder_artist("Karaoke") is True
+    assert is_generic_placeholder_artist("Aimer") is False
+
+
+@pytest.mark.asyncio
+async def test_blackhole_mbids_bad_zh_and_deezer_placeholder_rejected(tmp_path: Path) -> None:
+    from backend.providers.artist_resolver import (
+        ResolvedMusicArtist,
+        _artist_matches,
+        _extract_mb_zh_and_aliases,
+        fetch_artist_portrait,
+        resolve_music_artist,
+    )
+
+    assert (
+        _artist_matches(
+            ResolvedMusicArtist(
+                canonical_key="オーイシマサヨシ",
+                canonical_name="オーイシマサヨシ",
+                display_name="オーイシマサヨシ",
+                sort_name="オーイシマサヨシ",
+            ),
+            "沢村栄純",
+        )
+        is False
+    )
+
+    zh_reol, al_reol = _extract_mb_zh_and_aliases(
+        {
+            "name": "Reol",
+            "aliases": [
+                {"name": "145", "locale": "zh_Hans", "type": "Artist name"},
+                {"name": "群星", "locale": "zh", "type": "Artist name"},
+                {"name": "VA", "locale": "en", "type": "Artist name"},
+            ],
+        }
+    )
+    assert zh_reol == ""
+    assert "VA" not in al_reol and "群星" not in al_reol
+
+    db = Database(tmp_path / "app.db")
+    db.initialize()
+    cache_dir = tmp_path / "artist_cache"
+    real_jpg = _jpeg_bytes((600, 600), (10, 200, 120))
+
+    async with ProviderHttpClient(
+        db=db,
+        min_intervals={"musicbrainz": 0.0, "deezer": 0.0, "netease": 0.0, "wikidata": 0.0, "artwork": 0.0},
+    ) as client:
+        # Black-hole MBID must be ignored during search and never saved
+        with respx.mock(assert_all_called=True) as mock_http:
+            mock_http.get("https://musicbrainz.org/ws/2/artist/").mock(
+                return_value=httpx.Response(
+                    200,
+                    json={
+                        "artists": [
+                            {
+                                "id": "ed49c7b4-e1dc-472e-8299-97f99de5cd8a",
+                                "name": "Various Artists",
+                                "score": 100,
+                                "aliases": [{"name": "七森中☆ごらく部", "locale": "ja"}],
+                            }
+                        ]
+                    },
+                )
+            )
+            nanamori = await resolve_music_artist(
+                "七森中☆ごらく部", db=db, http_client=client, bilingual=False, allow_online=True
+            )
+            assert nanamori.mb_artist_id is None
+            assert nanamori.display_name == "七森中☆ごらく部"
+
+        # VA / OST never hit MusicBrainz
+        va = await resolve_music_artist("群星", db=db, http_client=client, bilingual=False, allow_online=True)
+        assert va.canonical_name == "Various Artists"
+        ost = await resolve_music_artist("OST", db=db, http_client=client, bilingual=False, allow_online=True)
+        assert ost.mb_artist_id is None
+
+        # Deezer d41d8cd9... empty avatar URL must be rejected -> falls back to NetEase
+        cyndi = ResolvedMusicArtist(
+            canonical_key="王心凌",
+            canonical_name="王心凌",
+            display_name="王心凌",
+            sort_name="王心凌",
+            is_chinese=True,
+            mb_artist_id="ebf7170c-82b9-49bb-b392-4777c99b231c",
+            aliases=["王心凌", "Cyndi Wang"],
+        )
+        with respx.mock(assert_all_called=True) as mock_http:
+            mock_http.get("https://api.deezer.com/search/artist").mock(
+                return_value=httpx.Response(
+                    200,
+                    json={
+                        "data": [
+                            {
+                                "name": "Cyndi Wang",
+                                "picture_xl": "https://cdn-images.dzcdn.net/images/artist/d41d8cd98f00b204e9800998ecf8427e/1000x1000-000000-80-0-0.jpg",
+                            }
+                        ]
+                    },
+                )
+            )
+            mock_http.get("https://music.163.com/api/search/get/web").mock(
+                return_value=httpx.Response(
+                    200,
+                    json={
+                        "result": {
+                            "artists": [
+                                {"name": "王心凌", "picUrl": "https://p1.music.126.net/cyndi_real.jpg"}
+                            ]
+                        }
+                    },
+                )
+            )
+            mock_http.get("https://p1.music.126.net/cyndi_real.jpg").mock(
+                return_value=httpx.Response(200, content=real_jpg)
+            )
+            act, p = await fetch_artist_portrait(
+                cyndi,
+                tmp_path / "cyndi" / "artist.jpg",
+                db=db,
+                http_client=client,
+                cache_dir=cache_dir,
+            )
+            assert act == "netease"
+            assert p is not None and p.is_file()
+
+
+@pytest.mark.asyncio
+async def test_sync_music_enrichment_mbid_alignment_and_multi_album(tmp_path: Path) -> None:
+    from backend.core.config import AppConfig
+    from backend.core.models import DiscRole, MediaCategory, MusicArtistRecord
+    from backend.output.layout import PlannedMediaLink, PlannedOutput
+    from backend.output.music_tags import flac_padding_info
+    from backend.output.nfo import NfoData
+    from backend.pipeline.music_sync import sync_music_enrichment
+    from backend.scanner.models import DiscoveredUnit
+    from tests.unit.test_music_tags import _make_flac
+
+    drive = tmp_path / "hc620"
+    target_root = drive / "link" / "music"
+    alb_dir = target_root / "Ado"
+    t1 = alb_dir / "01. 唱.flac"
+    t2 = alb_dir / "02. 新時代.flac"
+    _make_flac(t1, with_padding=True)
+    _make_flac(t2, with_padding=True)
+
+    # Pre-seed polluted stale shifted MBID tags on both FLACs
+    for fp in (t1, t2):
+        fl = FLAC(fp)
+        fl["musicbrainz_artistid"] = ["6df54992-1301-47cb-aef2-45662b087b9c"]
+        fl["musicbrainz_albumid"] = ["stale-album-id"]
+        fl.save(padding=lambda info: max(4096, info.padding))
+    _, _, pre_off = flac_padding_info(t1)
+
+    cfg = AppConfig(drives=[str(drive)], data_dir=tmp_path / "data")
+    cfg.music.min_free_gb = 0.0
+    cfg.music.require_reflink = False
+    cfg.music.fetch_lyrics = False
+    cfg.music.fetch_artist_art = False
+    cfg.music.resolve_artist_mbid = True
+
+    db = Database(tmp_path / "app.db")
+    db.initialize()
+    db.upsert_music_artist(
+        MusicArtistRecord(
+            canonical_key="洛天依",
+            mb_artist_id="6df54992-1301-47cb-aef2-45662b087b9c",
+            canonical_name="洛天依",
+            sort_name="Luo, Tianyi",
+            is_chinese=True,
+            aliases_json=["洛天依"],
+        )
+    )
+    unit = DiscoveredUnit(
+        source_key="music:multi_alb",
+        drive_root=drive,
+        category=MediaCategory.MUSIC,
+        disc_role=DiscRole.ALBUM,
+        source_path=drive / "media" / "music" / "Ado",
+        music_meta={
+            "artist_name": "Ado",
+            "album_name": "Ado",
+            "tracks": [
+                {"filename": "01. 唱.flac", "artist": "Ryuu / 洛天依", "album": "残夢", "date": "2024"},
+                {"filename": "02. 新時代.flac", "artist": "Ado", "album": "ウタの歌", "date": "2022"},
+            ],
+        },
+    )
+    planned = PlannedOutput(
+        target_dir=alb_dir,
+        folder_name="Ado",
+        poster_stem=alb_dir / "cover",
+        links=[
+            PlannedMediaLink(source_path=t1, target_path=t1),
+            PlannedMediaLink(source_path=t2, target_path=t2),
+        ],
+    )
+
+    async with ProviderHttpClient(db=db, min_intervals={"musicbrainz": 0.0}) as client:
+        with respx.mock(assert_all_called=False) as mock_http:
+            mock_http.get("https://musicbrainz.org/ws/2/artist/").mock(
+                return_value=httpx.Response(200, json={"artists": []})
+            )
+            res = await sync_music_enrichment(
+                unit,
+                planned,
+                target_root,
+                nfo_data=NfoData(kind="movie", title="Ado", album="Ado", artists=["Ado"]),
+                selected=None,
+                detail=None,
+                custom_poster_path=None,
+                online_poster_url=None,
+                config=cfg,
+                http_client=client,
+                cache_dir=tmp_path / "cache",
+                db=db,
+            )
+            assert res.tags_updated == 2
+
+    assert flac_padding_info(t1)[2] == pre_off
+    fl1 = FLAC(t1)
+    fl2 = FLAC(t2)
+    assert fl1["album"] == ["残夢"]
+    assert fl1["date"] == ["2024"]
+    assert fl1["artist"] == ["Ryuu", "洛天依"]
+    assert "musicbrainz_artistid" not in fl1
+    assert "musicbrainz_albumid" not in fl1
+    assert fl2["album"] == ["ウタの歌"]
+    assert fl2["date"] == ["2022"]

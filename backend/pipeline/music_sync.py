@@ -185,19 +185,46 @@ async def sync_music_enrichment(
         force_artwork=force_artwork,
         dry_run=dry_run,
     )
+    raw_aa_parts = (
+        split_multi_artists(raw_artist)
+        if config.music.split_multi_artists and raw_artist
+        else ([raw_artist] if raw_artist else [])
+    )
     if split_aa and not (nfo_data.artists or (src and src.artists)):
         cover_action, cover_path = await cover_coro
-        resolved_aa = ResolvedMusicArtist(
-            canonical_key="various artists",
-            canonical_name="Various Artists",
-            display_name="Various Artists",
-            sort_name="Various Artists",
+        resolved_aa_parts = [
+            ResolvedMusicArtist(
+                canonical_key="various artists",
+                canonical_name="Various Artists",
+                display_name="Various Artists",
+                sort_name="Various Artists",
+            )
+        ]
+    elif len(raw_aa_parts) > 1:
+        cover_res, resolved_aa_parts_res = await asyncio.gather(
+            cover_coro,
+            asyncio.gather(
+                *(
+                    resolve_music_artist(
+                        part,
+                        db=db,
+                        http_client=http_client,
+                        user_aliases=user_aliases,
+                        bilingual=config.music.bilingual_artists,
+                        allow_online=allow_online_artist,
+                    )
+                    for part in raw_aa_parts
+                )
+            ),
         )
+        cover_action, cover_path = cover_res
+        resolved_aa_parts = list(resolved_aa_parts_res)
     else:
-        (cover_action, cover_path), resolved_aa = await asyncio.gather(
+        aa_in = raw_aa_parts[0] if raw_aa_parts else raw_artist
+        (cover_action, cover_path), single_aa = await asyncio.gather(
             cover_coro,
             resolve_music_artist(
-                raw_artist,
+                aa_in,
                 db=db,
                 http_client=http_client,
                 user_aliases=user_aliases,
@@ -207,11 +234,23 @@ async def sync_music_enrichment(
                 allow_online=allow_online_artist,
             ),
         )
+        resolved_aa_parts = [single_aa]
     outcome.cover_action = cover_action
     outcome.cover_path = cover_path
 
-    aa_display = resolved_aa.display_name
-    aa_sort = resolved_aa.sort_name
+    resolved_aa = resolved_aa_parts[0]
+    aa_displays: list[str] = []
+    aa_sorts: list[str] = []
+    aa_mbids_aligned: list[str | None] = []
+    for rp in resolved_aa_parts:
+        if rp.display_name and rp.display_name not in aa_displays:
+            aa_displays.append(rp.display_name)
+            aa_mbids_aligned.append(rp.mb_artist_id)
+        if rp.sort_name and rp.sort_name not in aa_sorts:
+            aa_sorts.append(rp.sort_name)
+    aa_display = ", ".join(aa_displays) if aa_displays else resolved_aa.display_name
+    aa_sort = ", ".join(aa_sorts) if aa_sorts else resolved_aa.sort_name
+    eff_aa_mbids = [m for m in aa_mbids_aligned if m] if aa_mbids_aligned and all(aa_mbids_aligned) else []
     clean_artist = strip_bilingual_parens(raw_artist) or aa_sort or resolved_aa.canonical_name
     album_title = (
         nfo_data.album or nfo_data.title or str(music_meta.get("album_name") or "") or unit.display_name or ""
@@ -226,9 +265,15 @@ async def sync_music_enrichment(
     release_type = src.release_type if src else None
     mb_album_id = src.mb_album_id if src else None
     mb_release_group_id = src.mb_release_group_id if src else None
-    mb_artist_id = resolved_aa.mb_artist_id or mb_artist_id_hint
+    mb_artist_id = eff_aa_mbids[0] if len(eff_aa_mbids) == 1 else None
 
     tracks_meta = list(music_meta.get("tracks") or [])
+    distinct_track_albums = {
+        str(t.get("album") or "").strip()
+        for t in tracks_meta
+        if isinstance(t, dict) and str(t.get("album") or "").strip()
+    }
+    is_multi_album = len(distinct_track_albums) >= 2
     track_lookup: dict[str, dict] = {}
     for t in tracks_meta:
         if not isinstance(t, dict):
@@ -247,16 +292,28 @@ async def sync_music_enrichment(
         config.music.force_dirty_rewrite and was_dirty and unit_bytes <= dirty_bytes_remaining
     )
     dirty_used = False
-    aa_alias_keys = {
-        resolved_aa.canonical_key,
-        normalize_artist_key(resolved_aa.canonical_name),
-        normalize_artist_key(resolved_aa.sort_name),
-        *(normalize_artist_key(a) for a in resolved_aa.aliases),
-    } - {""}
-    track_artist_cache: dict[str, ResolvedMusicArtist] = {}
+    aa_alias_keys = (
+        {
+            resolved_aa.canonical_key,
+            normalize_artist_key(resolved_aa.canonical_name),
+            normalize_artist_key(resolved_aa.sort_name),
+            *(normalize_artist_key(a) for a in resolved_aa.aliases),
+        }
+        - {""}
+        if len(resolved_aa_parts) == 1
+        else set()
+    )
+    track_artist_cache: dict[str, ResolvedMusicArtist] = {
+        rp.canonical_key: rp for rp in resolved_aa_parts if rp.canonical_key
+    }
 
     async def _run_portrait() -> None:
-        if config.music.fetch_artist_art and not split_aa and resolved_aa.canonical_key != "various artists":
+        if (
+            config.music.fetch_artist_art
+            and not split_aa
+            and len(resolved_aa_parts) == 1
+            and resolved_aa.canonical_key != "various artists"
+        ):
             a_act, a_path = await fetch_artist_portrait(
                 resolved_aa,
                 planned.target_dir / "artist.jpg",
@@ -283,7 +340,7 @@ async def sync_music_enrichment(
 
             trk_displays: list[str] = []
             trk_sorts: list[str] = []
-            trk_mbids: list[str] = []
+            trk_mbids_aligned: list[str | None] = []
             for part in raw_parts:
                 pkey = normalize_artist_key(part)
                 if pkey and pkey in aa_alias_keys and resolved_aa.canonical_key != "various artists":
@@ -303,41 +360,69 @@ async def sync_music_enrichment(
                     resolved_part = track_artist_cache[pkey]
                 if resolved_part.display_name and resolved_part.display_name not in trk_displays:
                     trk_displays.append(resolved_part.display_name)
+                    trk_mbids_aligned.append(resolved_part.mb_artist_id)
                 if resolved_part.sort_name and resolved_part.sort_name not in trk_sorts:
                     trk_sorts.append(resolved_part.sort_name)
-                if resolved_part.mb_artist_id and resolved_part.mb_artist_id not in trk_mbids:
-                    trk_mbids.append(resolved_part.mb_artist_id)
 
-            if not trk_displays and aa_display:
-                trk_displays = [aa_display]
-                trk_sorts = [aa_sort]
+            if not trk_displays and aa_displays:
+                trk_displays = list(aa_displays)
+                trk_sorts = list(aa_sorts)
+                trk_mbids_aligned = list(aa_mbids_aligned)
+
+            eff_trk_mbids = (
+                [m for m in trk_mbids_aligned if m] if trk_mbids_aligned and all(trk_mbids_aligned) else []
+            )
+            eff_album = (
+                (str(tmeta.get("album") or "").strip() or album_title) if is_multi_album else album_title
+            )
+            eff_date = (str(tmeta.get("date") or "").strip() or date_str) if is_multi_album else date_str
+            eff_cat = None if is_multi_album else catalog_number
+            eff_label = None if is_multi_album else label
+            eff_rel_type = None if is_multi_album else release_type
+            eff_mb_album = None if is_multi_album else mb_album_id
+            eff_mb_rg = None if is_multi_album else mb_release_group_id
+
+            del_vorbis_keys: set[str] = set()
+            del_txxx_keys: set[str] = set()
+            if not eff_trk_mbids:
+                del_vorbis_keys.add("MUSICBRAINZ_ARTISTID")
+                del_txxx_keys.add("MusicBrainz Artist Id")
+            if not eff_aa_mbids:
+                del_vorbis_keys.add("MUSICBRAINZ_ALBUMARTISTID")
+                del_txxx_keys.add("MusicBrainz Album Artist Id")
+            if is_multi_album:
+                del_vorbis_keys.update({"MUSICBRAINZ_ALBUMID", "MUSICBRAINZ_RELEASEGROUPID"})
+                del_txxx_keys.update({"MusicBrainz Album Id", "MusicBrainz Release Group Id"})
 
             if config.music.write_tags and (not dry_run or tpath.is_file()):
                 ext = tpath.suffix.lower()
                 if ext == ".flac":
                     vorbis: dict[str, list[str]] = {
-                        "ALBUM": [album_title] if album_title else [],
-                        "ALBUMARTIST": [aa_display] if aa_display else [],
-                        "ALBUMARTISTSORT": [aa_sort] if aa_sort else [],
+                        "ALBUM": [eff_album] if eff_album else [],
+                        "ALBUMARTIST": aa_displays,
+                        "ALBUMARTISTSORT": aa_sorts,
                         "ARTIST": trk_displays,
                         "ARTISTS": trk_displays,
                         "ARTISTSORT": trk_sorts,
-                        "DATE": [date_str] if date_str else [],
+                        "DATE": [eff_date] if eff_date else [],
                         "GENRE": mapped_genres,
-                        "CATALOGNUMBER": [catalog_number] if catalog_number else [],
-                        "LABEL": [label] if label else [],
-                        "RELEASETYPE": [release_type] if release_type else [],
+                        "CATALOGNUMBER": [eff_cat] if eff_cat else [],
+                        "LABEL": [eff_label] if eff_label else [],
+                        "RELEASETYPE": [eff_rel_type] if eff_rel_type else [],
                         "COMPILATION": ["1" if split_aa else "0"],
-                        "MUSICBRAINZ_ALBUMID": [mb_album_id] if mb_album_id else [],
-                        "MUSICBRAINZ_RELEASEGROUPID": ([mb_release_group_id] if mb_release_group_id else []),
-                        "MUSICBRAINZ_ALBUMARTISTID": [mb_artist_id] if mb_artist_id else [],
-                        "MUSICBRAINZ_ARTISTID": trk_mbids,
+                        "MUSICBRAINZ_ALBUMID": [eff_mb_album] if eff_mb_album else [],
+                        "MUSICBRAINZ_RELEASEGROUPID": ([eff_mb_rg] if eff_mb_rg else []),
+                        "MUSICBRAINZ_ALBUMARTISTID": eff_aa_mbids,
+                        "MUSICBRAINZ_ARTISTID": eff_trk_mbids,
                     }
+                    if len(aa_displays) > 1:
+                        vorbis["ALBUMARTISTS"] = aa_displays
                     status = await asyncio.to_thread(
                         save_flac_inplace_checked,
                         tpath,
                         vorbis,
                         [target_root],
+                        delete_keys=del_vorbis_keys or None,
                         allow_rewrite=allow_rewrite,
                         dry_run=dry_run,
                         require_reflink=config.music.require_reflink,
@@ -355,22 +440,23 @@ async def sync_music_enrichment(
                         save_mp3_or_m4a_tags,
                         tpath,
                         allowed_roots=[target_root],
-                        album=album_title or None,
+                        album=eff_album or None,
                         album_artist=aa_display or None,
                         album_artist_sort=aa_sort or None,
                         artist=trk_displays[0] if trk_displays else None,
                         artist_sort=trk_sorts[0] if trk_sorts else None,
                         artists_multi=trk_displays or None,
-                        date=date_str or None,
+                        date=eff_date or None,
                         genre=genre_str,
-                        catalog_number=catalog_number,
-                        label=label,
+                        catalog_number=eff_cat,
+                        label=eff_label,
                         compilation=split_aa,
-                        release_type=release_type,
-                        mb_album_id=mb_album_id,
-                        mb_release_group_id=mb_release_group_id,
+                        release_type=eff_rel_type,
+                        mb_album_id=eff_mb_album,
+                        mb_release_group_id=eff_mb_rg,
                         mb_artist_id=mb_artist_id,
-                        mb_track_artist_id=trk_mbids[0] if trk_mbids else None,
+                        mb_track_artist_id=(eff_trk_mbids[0] if len(eff_trk_mbids) == 1 else None),
+                        delete_txxx=del_txxx_keys or None,
                         dry_run=dry_run,
                         require_reflink=config.music.require_reflink,
                     )

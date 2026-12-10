@@ -22,7 +22,10 @@ from backend.output.music_tags import validate_and_resize_cover
 from backend.providers.http_client import ProviderHttpClient
 from backend.providers.music_taxonomy import (
     CURATED_MUSIC_ARTISTS,
+    clean_artist_name,
     format_bilingual_artist,
+    is_generic_placeholder_artist,
+    is_va_artist,
     normalize_artist_key,
     normalize_music_artist,
     strip_bilingual_parens,
@@ -57,6 +60,24 @@ _DEEZER_ARTIST_SEARCH = "https://api.deezer.com/search/artist"
 _WIKIDATA_ENTITY_URL = "https://www.wikidata.org/wiki/Special:EntityData/{qid}.json"
 _COMMONS_FILEPATH_URL = "https://commons.wikimedia.org/wiki/Special:FilePath/{fname}"
 _NETEASE_DEFAULT_AVATAR_TOKEN = "5639395138885805"
+_DEEZER_PLACEHOLDER_URL_TOKENS = ("/images/artist//", "d41d8cd98f00b204e9800998ecf8427e")
+_DEEZER_PLACEHOLDER_MD5S = frozenset(
+    {
+        "c4a2b274f85b68c8fae53a358a845b1a",
+        "39c3b43e7dbf07ff09e502223b7c5e85",
+    }
+)
+_BLACKHOLE_MBIDS = frozenset(
+    {
+        "89ad4ac3-39f7-470e-963a-56509c546377",  # Various Artists
+        "ed49c7b4-e1dc-472e-8299-97f99de5cd8a",  # VA / 群星 alias trap
+        "125ec42a-7229-4250-afc5-e057484327fe",  # [unknown]
+        "eec63d3c-3b81-4ad4-b1e4-7c147d4d2b61",  # [no artist]
+        "f731ccc4-e22a-43af-a747-64213329e088",  # [anonymous]
+        "9be7f096-97ec-4615-8957-8d40b5dcbc41",  # [traditional]
+        "314e1c25-dde7-4e4d-b2f4-0a7b9f7c56dc",  # [dialogue]
+    }
+)
 
 
 class ResolvedMusicArtist(BaseModel):
@@ -101,19 +122,22 @@ def _extract_mb_zh_and_aliases(mb_artist: dict[str, Any]) -> tuple[str, list[str
     aliases_out: list[str] = []
     for base_field in ("name", "sort-name"):
         val = str(mb_artist.get(base_field) or "").strip()
-        if val and val not in aliases_out:
+        if val and not is_generic_placeholder_artist(val) and val not in aliases_out:
             aliases_out.append(val)
     zh_candidates: list[tuple[int, str]] = []
     for row in mb_artist.get("aliases") or []:
         if not isinstance(row, dict):
             continue
         aname = str(row.get("name") or "").strip()
-        if not aname:
+        if not aname or is_generic_placeholder_artist(aname):
             continue
         if aname not in aliases_out:
             aliases_out.append(aname)
         loc = str(row.get("locale") or "").strip().lower()
         if not loc.startswith("zh"):
+            continue
+        # Reject purely numeric/ASCII memes (e.g. "145") that lack any CJK Hanzi
+        if not re.search(r"[\u4e00-\u9fff]", aname):
             continue
         atype = str(row.get("type") or "").strip().lower()
         if atype == "legal name":
@@ -139,8 +163,8 @@ async def resolve_music_artist(
     allow_online: bool = True,
 ) -> ResolvedMusicArtist:
     """Resolve an artist string or alias to a canonical MBID-backed ResolvedMusicArtist."""
-    raw = strip_bilingual_parens(name)
-    if not raw or normalize_artist_key(raw) == "various artists":
+    raw = clean_artist_name(name)
+    if not raw or is_va_artist(raw):
         return ResolvedMusicArtist(
             canonical_key="various artists",
             canonical_name="Various Artists",
@@ -148,6 +172,16 @@ async def resolve_music_artist(
             sort_name="Various Artists",
             is_chinese=False,
         )
+    if is_generic_placeholder_artist(raw):
+        return ResolvedMusicArtist(
+            canonical_key=normalize_artist_key(raw) or "unknown",
+            canonical_name=raw,
+            display_name=raw,
+            sort_name=raw,
+            is_chinese=_is_chinese_name(raw),
+        )
+    if mb_artist_id_hint and mb_artist_id_hint.strip() in _BLACKHOLE_MBIDS:
+        mb_artist_id_hint = None
 
     mapped_name = raw
     if user_aliases:
@@ -226,28 +260,41 @@ async def resolve_music_artist(
                 for cand in artists:
                     if not isinstance(cand, dict):
                         continue
+                    cand_id = str(cand.get("id") or "").strip()
+                    if not cand_id or cand_id in _BLACKHOLE_MBIDS:
+                        continue
                     score = int(cand.get("score") or 0)
-                    cname = str(cand.get("name") or "")
+                    cname = str(cand.get("name") or "").strip()
+                    if not cname or (cname.startswith("[") and cname.endswith("]")):
+                        continue
                     csort = str(cand.get("sort-name") or "")
                     calias = [
                         str(a.get("name") or "") for a in (cand.get("aliases") or []) if isinstance(a, dict)
                     ]
+                    if len(calias) >= 50 and any(is_generic_placeholder_artist(x) for x in calias[:30]):
+                        continue
                     cand_keys = {
                         normalize_artist_key(cname),
                         normalize_artist_key(csort),
-                        *(normalize_artist_key(x) for x in calias),
+                        *(
+                            normalize_artist_key(x)
+                            for x in calias
+                            if x and not is_generic_placeholder_artist(x)
+                        ),
                     } - {""}
                     if score >= 90 and (target_keys & cand_keys):
                         matched_mb = cand
                         break
-                if matched_mb is None and artists and isinstance(artists[0], dict):
-                    if int(artists[0].get("score") or 0) >= 95:
-                        matched_mb = artists[0]
                 if matched_mb is not None and matched_mb.get("id"):
                     mb_id = str(matched_mb["id"])
+                    if mb_id in _BLACKHOLE_MBIDS:
+                        mb_id = None
+                        matched_mb = None
+                if matched_mb is not None and mb_id:
                     mb_zh, extracted_aliases = _extract_mb_zh_and_aliases(matched_mb)
                     if curated is None:
-                        canon_base = str(matched_mb.get("name") or canon_base).strip() or canon_base
+                        mb_cname = clean_artist_name(str(matched_mb.get("name") or ""))
+                        canon_base = mb_cname or canon_base
                         sort_base = str(matched_mb.get("sort-name") or sort_base).strip() or sort_base
                         mb_country = str(matched_mb.get("country") or "").upper()
                         if mb_country:
@@ -259,7 +306,7 @@ async def resolve_music_artist(
                     if not eff_zh and mb_zh:
                         eff_zh = mb_zh
                     for al in extracted_aliases:
-                        if al not in mb_aliases:
+                        if al not in mb_aliases and not is_generic_placeholder_artist(al):
                             mb_aliases.append(al)
             except Exception:
                 pass
@@ -316,9 +363,17 @@ def _artist_matches(
     } - {""}
     if pool & c_pool:
         return True
-    # Also accept first-token substring on exact query match when aliases weren't listed
     ck = normalize_artist_key(candidate_name)
-    return any(ck and pk and (ck == pk or (len(pk) >= 3 and pk in ck)) for pk in pool)
+    return any(
+        len(pk) >= 5 and len(ck) >= 5 and (ck.startswith(pk + " ") or pk.startswith(ck + " ")) for pk in pool
+    )
+
+
+def _is_file_md5_placeholder(path: Path) -> bool:
+    try:
+        return hashlib.md5(path.read_bytes()).hexdigest() in _DEEZER_PLACEHOLDER_MD5S
+    except OSError:
+        return False
 
 
 async def _find_deezer_portrait_url(
@@ -343,7 +398,7 @@ async def _find_deezer_portrait_url(
             continue
         for k in ("picture_xl", "picture_big", "picture_medium"):
             url = str(row.get(k) or "").strip()
-            if url and "/images/artist//" not in url:
+            if url and not any(tok in url for tok in _DEEZER_PLACEHOLDER_URL_TOKENS):
                 return url
     return None
 
@@ -452,7 +507,11 @@ async def fetch_artist_portrait(
     if not artist.canonical_name or artist.canonical_key == "various artists":
         return ("none", None)
 
-    if target_path.is_file() and target_path.stat().st_size > 2048:
+    if (
+        target_path.is_file()
+        and target_path.stat().st_size > 2048
+        and not _is_file_md5_placeholder(target_path)
+    ):
         return ("exists", target_path)
 
     artist_ident = artist.mb_artist_id or artist.canonical_key
@@ -468,11 +527,11 @@ async def fetch_artist_portrait(
             )
             if rec and rec.image_cache_path:
                 cand = Path(rec.image_cache_path)
-                if cand.is_file() and cand.stat().st_size > 2048:
+                if cand.is_file() and cand.stat().st_size > 2048 and not _is_file_md5_placeholder(cand):
                     cached_path = cand
         if cached_path is None:
             cand = _artist_cache_file(artist, cache_dir)
-            if cand.is_file() and cand.stat().st_size > 2048:
+            if cand.is_file() and cand.stat().st_size > 2048 and not _is_file_md5_placeholder(cand):
                 cached_path = cand
 
         if cached_path is not None:
@@ -504,9 +563,13 @@ async def fetch_artist_portrait(
                 if len(raw) < 200 or len(raw) > 15_000_000:
                     continue
                 tmp_dl = cache_dir / f".dl_{os.getpid()}_{uuid.uuid4().hex[:10]}.img"
+                tmp_rz = cache_dir / f".rz_{os.getpid()}_{uuid.uuid4().hex[:10]}.jpg"
                 try:
                     tmp_dl.write_bytes(raw)
-                    if validate_and_resize_cover(tmp_dl, cache_dst, max_px=max_px):
+                    if validate_and_resize_cover(tmp_dl, tmp_rz, max_px=max_px):
+                        if src_name == "deezer" and _is_file_md5_placeholder(tmp_rz):
+                            continue
+                        os.replace(tmp_rz, cache_dst)
                         _atomic_copy(cache_dst, target_path)
                         if db is not None:
                             db.upsert_music_artist(
@@ -527,6 +590,8 @@ async def fetch_artist_portrait(
                 finally:
                     if tmp_dl.exists():
                         tmp_dl.unlink(missing_ok=True)
+                    if tmp_rz.exists():
+                        tmp_rz.unlink(missing_ok=True)
             except Exception:
                 continue
 

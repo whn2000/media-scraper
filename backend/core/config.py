@@ -58,7 +58,7 @@ class MusicConfig(BaseModel):
     max_dirty_rewrite_gb: float = 30.0
     min_free_gb: float = 850.0
     fetch_lyrics: bool = True
-    bilingual_artists: bool = True
+    bilingual_artists: bool = False
     write_tags: bool = True
     require_reflink: bool = True
     max_cover_bytes: int = 18_000_000

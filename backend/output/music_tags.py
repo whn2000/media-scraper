@@ -182,6 +182,7 @@ def save_flac_inplace_checked(
     tag_updates: dict[str, list[str]],
     allowed_roots: list[Path],
     *,
+    delete_keys: set[str] | None = None,
     allow_rewrite: bool = False,
     dry_run: bool = False,
     require_reflink: bool = True,
@@ -193,6 +194,7 @@ def save_flac_inplace_checked(
         return "invalid_flac"
 
     norm_updates = _normalize_vorbis_updates(tag_updates)
+    del_keys = {k.lower() for k in (delete_keys or set()) if k} - set(norm_updates.keys())
     audio = FLAC(path)
     if audio.tags is None:
         audio.add_tags()
@@ -203,6 +205,10 @@ def save_flac_inplace_checked(
         if existing != vals:
             changed = True
             audio[key] = vals
+    for dk in del_keys:
+        if dk in audio:
+            changed = True
+            del audio[dk]
     if not changed:
         return "unchanged"
 
@@ -220,6 +226,8 @@ def save_flac_inplace_checked(
         fresh.add_tags()
     for key, vals in norm_updates.items():
         fresh[key] = vals
+    for dk in del_keys:
+        fresh.pop(dk, None)
 
     if pad_left >= 0:
         fresh.save(padding=lambda info: max(0, info.padding))
@@ -323,12 +331,14 @@ def save_mp3_or_m4a_tags(
     mb_release_group_id: str | None = None,
     mb_artist_id: str | None = None,
     mb_track_artist_id: str | None = None,
+    delete_txxx: set[str] | None = None,
     dry_run: bool = False,
     require_reflink: bool = True,
 ) -> bool:
     """Safely update ID3 (MP3) or MP4/M4A atoms inside allowlisted link/music directories."""
     assert_safe_music_target(path, allowed_roots)
     ext = path.suffix.lower()
+    del_txxx = {d.strip() for d in (delete_txxx or set()) if d.strip()}
 
     if ext == ".mp3":
         try:
@@ -354,6 +364,11 @@ def save_mp3_or_m4a_tags(
         changed |= _set_id3_txxx(id3, "MusicBrainz Album Artist Id", mb_artist_id)
         changed |= _set_id3_txxx(id3, "MusicBrainz Artist Id", mb_track_artist_id)
         changed |= _set_id3_txxx_list(id3, "ARTISTS", artists_multi)
+        for desc in del_txxx:
+            key = f"TXXX:{desc}"
+            if key in id3:
+                del id3[key]
+                changed = True
 
         if not changed:
             return False
@@ -386,6 +401,11 @@ def save_mp3_or_m4a_tags(
         changed |= _set_mp4_freeform(mp4, "MusicBrainz Album Artist Id", mb_artist_id)
         changed |= _set_mp4_freeform(mp4, "MusicBrainz Artist Id", mb_track_artist_id)
         changed |= _set_mp4_freeform_list(mp4, "ARTISTS", artists_multi)
+        for desc in del_txxx:
+            atom = f"----:com.apple.iTunes:{desc}"
+            if atom in mp4:
+                del mp4[atom]
+                changed = True
 
         if not changed:
             return False

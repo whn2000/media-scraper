@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -125,8 +124,9 @@ def _row_to_override(row: sqlite3.Row) -> ManualOverrideRecord:
 
 
 def _norm_artist_lookup(name: str) -> str:
-    nfkc = unicodedata.normalize("NFKC", name or "").replace("\u2019", "'").replace("\u2018", "'")
-    return re.sub(r"\s+", " ", nfkc).strip().lower()
+    from backend.providers.music_taxonomy import normalize_artist_key
+
+    return normalize_artist_key(name or "")
 
 
 def _row_to_music_artist(row: sqlite3.Row) -> MusicArtistRecord:
@@ -776,8 +776,10 @@ class Database:
             return _row_to_music_artist(row) if row is not None else None
 
     def find_music_artist_by_alias(self, name: str) -> MusicArtistRecord | None:
+        from backend.providers.music_taxonomy import is_generic_placeholder_artist
+
         key = _norm_artist_lookup(name)
-        if not key:
+        if not key or is_generic_placeholder_artist(key):
             return None
         stripped = re.sub(r"\s*\([^\)]*[\u4e00-\u9fff][^\)]*\)$", "", key).strip()
         targets = {key, stripped} - {""}
@@ -789,7 +791,11 @@ class Database:
                     _norm_artist_lookup(rec.canonical_key),
                     _norm_artist_lookup(rec.canonical_name),
                     _norm_artist_lookup(rec.zh_name),
-                    *(_norm_artist_lookup(a) for a in rec.aliases_json),
+                    *(
+                        _norm_artist_lookup(a)
+                        for a in rec.aliases_json
+                        if a and not is_generic_placeholder_artist(a)
+                    ),
                 } - {""}
                 if targets & pool:
                     return rec

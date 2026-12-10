@@ -259,8 +259,8 @@ async def test_music_pipeline_scan_dryrun_sync_cow_idempotency(tmp_path: Path, t
             assert dst_t1.is_file()
             assert flac_padding_info(dst_t1)[2] == src_pre_offset  # audio frames untouched
             tagged = FLAC(dst_t1)
-            assert tagged["albumartist"] == ["YOASOBI (夜游)"]
-            assert tagged["artists"] == ["YOASOBI (夜游)"]
+            assert tagged["albumartist"] == ["YOASOBI"]
+            assert tagged["artists"] == ["YOASOBI"]
             assert tagged["musicbrainz_albumartistid"] == ["mb-yoasobi-1"]
             assert tagged["catalognumber"] == ["XSCL-73"]
 
